@@ -7,8 +7,11 @@ and the freshness dot behave identically across the app.
 from __future__ import annotations
 
 import html
+import json
 from hashlib import sha256
 from pathlib import Path
+
+from app.share import SHARE_MODE_BODY_CLASS, share_page_href
 
 # Pair the rendered shell with the matching stylesheet even when a browser,
 # proxy, or older service worker still has the previous URL cached.
@@ -60,6 +63,46 @@ OXYGEN_LEVELS_JS = """<script>
 
 SHELL_JS = """<script>
 (function () {
+  var SHARE_MODE = !!window.OWLET_SHARE_MODE;
+  var SHARE_BASE = window.OWLET_SHARE_BASE || '';
+  var APP_PAGE_PATHS = ['/', '/night', '/rhythms', '/data'];
+  if (SHARE_BASE) {
+    var nativeFetch = window.fetch.bind(window);
+    window.fetch = function (input, init) {
+      if (typeof input === 'string' && input.indexOf('/api/') === 0) {
+        input = SHARE_BASE + input;
+      }
+      return nativeFetch(input, init);
+    };
+  }
+  function shareHref(href) {
+    if (!SHARE_BASE || !href || href.charAt(0) !== '/') return href;
+    if (href.indexOf(SHARE_BASE) === 0) return href;
+    if (href === '/' || href.indexOf('/?') === 0) {
+      return SHARE_BASE + (href === '/' ? '' : href.slice(1));
+    }
+    if (href.indexOf('/night') === 0 || href.indexOf('/rhythms') === 0
+        || href.indexOf('/data') === 0 || href.indexOf('/api/') === 0) {
+      return SHARE_BASE + href;
+    }
+    return href;
+  }
+  function rewriteShareLinks(root) {
+    if (!SHARE_BASE || !root || !root.querySelectorAll) return;
+    root.querySelectorAll('a[href]').forEach(function (link) {
+      var href = link.getAttribute('href');
+      var next = shareHref(href);
+      if (next !== href) link.setAttribute('href', next);
+    });
+  }
+  function appPathname(pathname) {
+    if (SHARE_BASE && pathname.indexOf(SHARE_BASE) === 0) {
+      return pathname.slice(SHARE_BASE.length) || '/';
+    }
+    return pathname;
+  }
+  window.owletShareHref = shareHref;
+
   // ---- baby pronouns, shared by every page's narrative copy ---------------
   // she / he / they. Defaults to "she" so copy reads as it always has until
   // the parent picks otherwise in Settings → Baby.
@@ -96,6 +139,7 @@ SHELL_JS = """<script>
     // keepalive: applyTheme() reloads chart pages immediately, and without it
     // the PATCH gets cancelled mid-flight — the server preference never
     // updates and the shell syncs the old theme right back after reload.
+    if (window.OWLET_SHARE_MODE) return Promise.resolve();
     return fetch('/api/accounts/' + accountId, {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ dashboard_preferences: { theme: next } }),
@@ -168,7 +212,7 @@ SHELL_JS = """<script>
   // ---- settings modal ----
   var settingsBackdrop = byId('settingsBackdrop');
   function openSettingsModal(preferredPane) {
-    if (!settingsBackdrop) return;
+    if (window.OWLET_SHARE_MODE || !settingsBackdrop) return;
     closeProfile();
     settingsBackdrop.hidden = false;
     document.body.style.overflow = 'hidden';
@@ -388,7 +432,10 @@ SHELL_JS = """<script>
       sessionStorage.setItem('owletViewAccount', viewAccountId);
       document.querySelectorAll('a[href]').forEach(function(link) {
         var url = new URL(link.getAttribute('href'), window.location.origin);
-        if (url.origin === window.location.origin && ['/', '/night', '/rhythms', '/data'].indexOf(url.pathname) >= 0) { url.searchParams.set('account', viewAccountId); link.href = url.pathname + url.search; }
+        var pagePath = url.pathname;
+        var shareBase = window.OWLET_SHARE_BASE || '';
+        if (shareBase && pagePath.indexOf(shareBase) === 0) pagePath = pagePath.slice(shareBase.length) || '/';
+        if (url.origin === window.location.origin && ['/', '/night', '/rhythms', '/data'].indexOf(pagePath) >= 0) { url.searchParams.set('account', viewAccountId); link.href = url.pathname + url.search; }
       });
     }
     return accounts;
@@ -400,13 +447,18 @@ SHELL_JS = """<script>
     await accountReady;
     var url = new URL(input, window.location.origin);
     options = Object.assign({}, options || {});
-    if (viewAccountId && ['/api/readings', '/api/rollups', '/api/events', '/api/widget', '/api/devices', '/api/oxygen-challenges', '/api/device-info', '/api/readings/window', '/api/oxygen-dips/window', '/api/reports/oxygen-dips.pdf', '/api/notifications', '/api/notifications/read'].indexOf(url.pathname) >= 0) {
+    var apiPath = url.pathname;
+    var shareBase = window.OWLET_SHARE_BASE || '';
+    if (shareBase && apiPath.indexOf(shareBase + '/api/') === 0) apiPath = apiPath.slice(shareBase.length);
+    if (viewAccountId && ['/api/readings', '/api/rollups', '/api/events', '/api/widget', '/api/devices', '/api/oxygen-challenges', '/api/device-info', '/api/readings/window', '/api/oxygen-dips/window', '/api/reports/oxygen-dips.pdf', '/api/notifications', '/api/notifications/read'].indexOf(apiPath) >= 0) {
       url.searchParams.set('account', viewAccountId);
-      if (url.pathname === '/api/events' && options.method === 'POST') {
+      if (apiPath === '/api/events' && options.method === 'POST') {
         var body = JSON.parse(options.body); body.account_id = Number(viewAccountId); options.body = JSON.stringify(body);
       }
     }
-    return fetch(url.pathname + url.search, options);
+    var fetchPath = url.pathname;
+    if (shareBase && fetchPath.indexOf('/api/') === 0) fetchPath = shareBase + fetchPath;
+    return fetch(fetchPath + url.search, options);
   };
   var historyGloballyEnabled = true;
   fetch('/api/history-settings').then(function(r) { return r.json(); }).then(function(data) {
@@ -495,7 +547,10 @@ SHELL_JS = """<script>
   function loadShellAccounts() {
     return Promise.all([
       fetch('/api/accounts').then(function (r) {
-        if (r.status === 401) { window.location.href = '/login'; throw new Error('unauthenticated'); }
+        if (r.status === 401) {
+          if (!window.OWLET_SHARE_MODE) window.location.href = '/login';
+          throw new Error('unauthenticated');
+        }
         return r.json();
       }),
       window.owletFetch('/api/devices').then(function (r) { return r.json(); })
@@ -507,7 +562,7 @@ SHELL_JS = """<script>
       // so keep the stored offset current whenever a report time is set.
       var accountPrefs = (account && account.dashboard_preferences) || {};
       var tzNow = -new Date().getTimezoneOffset();
-      if (accountPrefs.readiness_report_time && accountPrefs.tz_offset_minutes !== tzNow) {
+      if (!window.OWLET_SHARE_MODE && accountPrefs.readiness_report_time && accountPrefs.tz_offset_minutes !== tzNow) {
         patchSelectedAccount({ dashboard_preferences: { tz_offset_minutes: tzNow } });
       }
       var saved = account && account.dashboard_preferences && account.dashboard_preferences.theme;
@@ -664,7 +719,7 @@ SHELL_JS = """<script>
   (function setUpPush() {
     var row = byId('pushRow'), hint = byId('pushHint');
     var toggle = byId('pushToggle'), test = byId('pushTest');
-    if (!row || !toggle || !test || tauriInvoke() || window.__OWLET_APP_VERSION__ ||
+    if (window.OWLET_SHARE_MODE || !row || !toggle || !test || tauriInvoke() || window.__OWLET_APP_VERSION__ ||
         window.__OWLET_SAMPLE_DATA__ || !window.isSecureContext || !supported() ||
         (isMobileBrowser() && !isInstalledMobileWebApp())) return;
     var publicKey = null, savedChoices = null;
@@ -1103,7 +1158,7 @@ SHELL_JS = """<script>
   }
   if (installOfferButton) installOfferButton.addEventListener('click', promptWebInstall);
   if (byId('installOfferSkip')) byId('installOfferSkip').addEventListener('click', dismissInstallOffer);
-  if (window.isSecureContext && 'serviceWorker' in navigator && !tauriInvoke() &&
+  if (!window.OWLET_SHARE_MODE && window.isSecureContext && 'serviceWorker' in navigator && !tauriInvoke() &&
       !window.__OWLET_SAMPLE_DATA__) {
     navigator.serviceWorker.register('/sw.js').catch(function () {});
   }
@@ -1186,8 +1241,8 @@ SHELL_JS = """<script>
                 + '</a>';
             }).join('')
           : '<div class="bell-empty">Nothing yet — alerts from the sock land here.</div>';
-        // Opening the panel is reading it.
-        if (unreadCount > 0) window.owletFetch('/api/notifications/read', { method: 'POST' }).catch(function () {});
+        // Opening the panel is reading it. Share links stay read-only.
+        if (!window.OWLET_SHARE_MODE && unreadCount > 0) window.owletFetch('/api/notifications/read', { method: 'POST' }).catch(function () {});
         unreadCount = 0;
         paintBell();
       })
@@ -1675,7 +1730,8 @@ SHELL_JS = """<script>
     document.addEventListener('click', function (event) {
       if (event.defaultPrevented || event.button !== 0
         || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-      var anchor = event.target.closest && event.target.closest('a[href^="/data?focus="]');
+      var focusPrefix = (window.OWLET_SHARE_BASE || '') + '/data?focus=';
+      var anchor = event.target.closest && event.target.closest('a[href^="' + focusPrefix + '"]');
       if (!anchor || anchor.closest('#focusBackdrop') || anchor.hasAttribute('data-workbench')) return;
       var url = new URL(anchor.getAttribute('href'), window.location.origin);
       var center = Date.parse(url.searchParams.get('focus'));
@@ -1903,28 +1959,101 @@ SHELL_JS = """<script>
   // paints instantly too.
   setTimeout(function () {
     if (!('serviceWorker' in navigator) || !navigator.serviceWorker.controller) return;
-    ['/', '/night', '/rhythms', '/data'].forEach(function (path) {
-      if (window.location.pathname !== path) fetch(path, { credentials: 'same-origin' }).catch(function () {});
-    });
+    if (!window.OWLET_SHARE_MODE) {
+      APP_PAGE_PATHS.forEach(function (path) {
+        if (window.location.pathname !== path) fetch(path, { credentials: 'same-origin' }).catch(function () {});
+      });
+    }
   }, 2500);
   var dot = document.getElementById('shellDot');
   if (dot) dot.addEventListener('click', function () { window.location.reload(); });
+  if (window.OWLET_SHARE_MODE) {
+    var bellMeta = document.getElementById('bellMeta');
+    if (bellMeta) bellMeta.textContent = 'newest first · read-only';
+    rewriteShareLinks(document);
+    if (document.documentElement) {
+      new MutationObserver(function (records) {
+        records.forEach(function (record) {
+          record.addedNodes.forEach(function (node) {
+            if (!node || node.nodeType !== 1) return;
+            if (node.matches && node.matches('a[href]')) {
+              var href = node.getAttribute('href');
+              var next = shareHref(href);
+              if (next !== href) node.setAttribute('href', next);
+            }
+            rewriteShareLinks(node);
+          });
+        });
+      }).observe(document.documentElement, { childList: true, subtree: true });
+    }
+    ['openSettings', 'addAccount', 'installApp', 'logoutOwlet', 'switchServer',
+     'o2AddMenuToggle', 'o2ToggleBtn'].forEach(function (id) {
+      var node = document.getElementById(id);
+      if (node) node.hidden = true;
+    });
+    document.querySelectorAll('.pp-signout, #installOffer, #pushGuide, #settingsBackdrop, #accountCluster, #challengeActions')
+      .forEach(function (node) { node.hidden = true; });
+  }
 })();
 </script>"""
 
 
 def render_shell(
-    *, view: str, title: str, head: str = "", body: str, scripts: str = "", wide: bool = False
+    *,
+    view: str,
+    title: str,
+    head: str = "",
+    body: str,
+    scripts: str = "",
+    wide: bool = False,
+    share_mode: bool = False,
+    share_base: str = "",
 ) -> str:
     tabs_top = "".join(
-        f'<a href="{href}" class="{"active" if key == view else ""}">{label}</a>'
+        f'<a href="{share_page_href(share_base, href)}" class="{"active" if key == view else ""}">{label}</a>'
         for key, label, href, _icon in TABS
     )
     tabs_bottom = "".join(
-        f'<a href="{href}" class="{"active" if key == view else ""}">'
+        f'<a href="{share_page_href(share_base, href)}" class="{"active" if key == view else ""}">'
         f"<span>{icon}</span>{label}</a>"
         for key, label, href, icon in TABS
     )
+    body_class = "themed"
+    if share_mode:
+        body_class = f"themed {SHARE_MODE_BODY_CLASS}"
+    manifest_link = "" if share_mode else '  <link rel="manifest" href="/manifest.webmanifest" />\n'
+    share_boot = (
+        "<script>"
+        f"window.OWLET_SHARE_MODE = {json.dumps(share_mode)};"
+        f"window.OWLET_SHARE_BASE = {json.dumps(share_base)};"
+        "</script>"
+    )
+    share_css = ""
+    if share_mode:
+        share_css = """  <style>
+    body.share-mode #openSettings,
+    body.share-mode .pp-signout,
+    body.share-mode #logoutOwlet,
+    body.share-mode #switchServer,
+    body.share-mode #addAccount,
+    body.share-mode #installApp,
+    body.share-mode #installOffer,
+    body.share-mode #pushGuide,
+    body.share-mode #settingsBackdrop,
+    body.share-mode #accountCluster,
+    body.share-mode #o2ToggleBtn,
+    body.share-mode #o2AddMenuToggle,
+    body.share-mode #challengeActions,
+    body.share-mode .row-del,
+    body.share-mode #logFeedBtn,
+    body.share-mode #feedLog,
+    body.share-mode #o2Action,
+    body.share-mode #flowPresets,
+    body.share-mode #feedTypes,
+    body.share-mode .feed-logrow { display: none !important; }
+  </style>"""
+    home_href = share_page_href(share_base, "/")
+    data_href = share_page_href(share_base, "/data")
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -1935,18 +2064,18 @@ def render_shell(
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Owlet" />
   <title>{html.escape(title)} · Owlet Dashboard</title>
-  <link rel="manifest" href="/manifest.webmanifest" />
-  <link rel="icon" href="/favicon.ico" sizes="any" />
+{manifest_link}  <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="icon" type="image/svg+xml" href="/logo.svg" />
   <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png" />
   {THEME_RESOLVER}
   <link rel="stylesheet" href="/theme.css?v={THEME_VERSION}" />
+  {share_css}
   {head}
 </head>
-<body class="themed">
+<body class="{body_class}">
   <header class="shell-top">
-    <a class="shell-brand" href="/">Owlet Dashboard<span id="shellDot" class="shell-dot"
+    <a class="shell-brand" href="{home_href}">Owlet Dashboard<span id="shellDot" class="shell-dot"
       role="button" tabindex="0" aria-label="Data freshness — click to refresh"></span></a>
     <nav class="shell-tabs" aria-label="Views">{tabs_top}</nav>
     <span class="shell-side" id="profileMenuWrap">
@@ -1962,7 +2091,7 @@ def render_shell(
           <span id="shellBellCount" class="bell-badge" hidden></span>
         </button>
         <div id="bellPop" class="bell-pop card" role="menu" aria-label="Notifications" hidden>
-          <div class="bp-head"><b>Notifications</b><span class="bp-meta">newest first · opening marks read</span></div>
+          <div class="bp-head"><b>Notifications</b><span class="bp-meta" id="bellMeta">newest first · opening marks read</span></div>
           <div id="bellList" class="bell-list"></div>
         </div>
       </span>
@@ -2080,7 +2209,7 @@ def render_shell(
       </div>
       <div class="focus-charts" id="focusCharts"></div>
       <div class="focus-dips" id="focusDips"></div>
-      <a id="focusDataLink" class="focus-link" href="/data">Open in the Data workbench →</a>
+      <a id="focusDataLink" class="focus-link" href="{data_href}">Open in the Data workbench →</a>
     </div>
   </div>
   <div id="settingsBackdrop" class="focus-backdrop" hidden>
@@ -2352,6 +2481,7 @@ def render_shell(
   </div>
   <div id="toastRack" class="toast-rack" aria-live="polite"></div>
   {OXYGEN_LEVELS_JS}
+  {share_boot}
   {SHELL_JS}
   {scripts}
 </body>

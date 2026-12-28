@@ -1077,11 +1077,13 @@ RHYTHMS_SCRIPTS = """<script>
   </script>"""
 
 
-def render_rhythms_page() -> str:
+def render_rhythms_page(*, share_mode: bool = False, share_base: str = "") -> str:
     return render_shell(
         view="rhythms",
         title="Rhythms",
         head=RHYTHMS_HEAD,
         body=RHYTHMS_BODY,
         scripts=RHYTHMS_SCRIPTS,
+        share_mode=share_mode,
+        share_base=share_base,
     )

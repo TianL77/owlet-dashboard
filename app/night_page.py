@@ -431,11 +431,13 @@ NIGHT_SCRIPTS = """<script>
   </script>"""
 
 
-def render_night_page() -> str:
+def render_night_page(*, share_mode: bool = False, share_base: str = "") -> str:
     return render_shell(
         view="night",
         title="Tonight",
         head=NIGHT_HEAD,
         body=NIGHT_BODY,
         scripts=NIGHT_SCRIPTS,
+        share_mode=share_mode,
+        share_base=share_base,
     )
