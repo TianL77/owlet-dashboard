@@ -68,6 +68,7 @@ from app.rhythm_rollups import BUCKETS as RHYTHM_BUCKETS
 from app.rhythm_rollups import RhythmRollups
 from app.rhythms_page import render_rhythms_page
 from app.security import hash_password, hash_token
+from app.share import DISCONNECTED_ACCOUNT_STATUS, SHARE_TOKEN_MIN_LENGTH, share_base_path
 from app.store import ReadingStore
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -491,9 +492,24 @@ def create_app(
         )
 
     @app.get("/share/{token}", response_class=HTMLResponse)
-    async def shared_dashboard(token: str = Path(min_length=20)) -> str:
+    async def shared_now(token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH)) -> str:
         _require_share_token(token, settings)
-        return render_dashboard(api_base=f"/share/{token}", share_mode=True)
+        return render_now_page(share_mode=True, share_base=share_base_path(token))
+
+    @app.get("/share/{token}/data", response_class=HTMLResponse)
+    async def shared_dashboard(token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH)) -> str:
+        _require_share_token(token, settings)
+        return render_dashboard(api_base=share_base_path(token), share_mode=True)
+
+    @app.get("/share/{token}/night", response_class=HTMLResponse)
+    async def shared_night(token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH)) -> str:
+        _require_share_token(token, settings)
+        return render_night_page(share_mode=True, share_base=share_base_path(token))
+
+    @app.get("/share/{token}/rhythms", response_class=HTMLResponse)
+    async def shared_rhythms(token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH)) -> str:
+        _require_share_token(token, settings)
+        return render_rhythms_page(share_mode=True, share_base=share_base_path(token))
 
     @app.get("/api/health")
     async def health() -> dict[str, object]:
@@ -507,13 +523,14 @@ def create_app(
         }
 
     @app.get("/share/{token}/api/health")
-    async def shared_health(token: str = Path(min_length=20)) -> dict[str, object]:
+    async def shared_health(token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH)) -> dict[str, object]:
         _require_share_token(token, settings)
         return {
             "ok": True,
             "collecting": bool(state.get("pollers")),
             "has_credentials": False,
             "database_path": "shared read-only view",
+            "version": _app_version(),
         }
 
     @app.get("/api/me")
@@ -593,6 +610,16 @@ def create_app(
     async def history_settings(user: dict = Depends(require_user)):
         return {"enabled": settings.history_backfill, "days": settings.history_days}
 
+    @app.get("/share/{token}/api/accounts")
+    async def shared_accounts(token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH)):
+        _require_share_token(token, settings)
+        return {"accounts": [_public_account(account) for account in await _share_accounts()]}
+
+    @app.get("/share/{token}/api/history-settings")
+    async def shared_history_settings(token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH)):
+        _require_share_token(token, settings)
+        return {"enabled": settings.history_backfill, "days": settings.history_days}
+
     async def _scope(user: dict, account: int | None) -> list[int]:
         owned = [int(a["id"]) for a in await store.list_accounts(user_id=user["id"])]
         if account is None:
@@ -600,6 +627,31 @@ def create_app(
         if account not in owned:
             raise HTTPException(status_code=404, detail="Not found")
         return [account]
+
+    async def _share_accounts() -> list[dict]:
+        listed = await store.list_accounts()
+        active = [account for account in listed if account.get("status") != DISCONNECTED_ACCOUNT_STATUS]
+        return active or listed
+
+    async def _share_scope(account: int | None) -> list[int]:
+        ids = [int(item["id"]) for item in await _share_accounts()]
+        if account is None:
+            return ids
+        if account not in ids:
+            raise HTTPException(status_code=404, detail="Not found")
+        return [account]
+
+    async def _prefs_for_ids(ids: list[int]) -> dict:
+        scoped = set(ids)
+        prefs = next(
+            (
+                account.get("dashboard_preferences")
+                for account in await store.list_accounts()
+                if int(account["id"]) in scoped
+            ),
+            None,
+        )
+        return prefs if isinstance(prefs, dict) else {}
 
     async def _link_owlet_account(payload: dict[str, object], user: dict) -> dict:
         if not app.state.rate_limiter.allow(
@@ -757,9 +809,12 @@ def create_app(
         return {"devices": await store.list_devices(account_ids=await _scope(user, account))}
 
     @app.get("/share/{token}/api/devices")
-    async def shared_devices(token: str = Path(min_length=20)):
+    async def shared_devices(
+        token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH),
+        account: int | None = Query(default=None, ge=1),
+    ):
         _require_share_token(token, settings)
-        return {"devices": await store.list_devices()}
+        return {"devices": await store.list_devices(account_ids=await _share_scope(account))}
 
     @app.get("/api/device-info")
     async def device_info(
@@ -771,6 +826,48 @@ def create_app(
         radio MACs — the once-per-change copy of the Ayla payload."""
         snapshot = await store.get_device_snapshot(
             account_ids=await _scope(user, account), device_serial=device
+        )
+        if snapshot is None:
+            return {"info": None}
+        payload = snapshot["payload"]
+
+        def prop(name: str) -> object | None:
+            value = payload.get(name)
+            return value.get("value") if isinstance(value, dict) else value
+
+        def config(field: str) -> object | None:
+            raw_cfg = prop("CONFIG_STATUS")
+            if isinstance(raw_cfg, str):
+                try:
+                    return json.loads(raw_cfg).get(field)
+                except ValueError:
+                    return None
+            if isinstance(raw_cfg, dict):
+                return raw_cfg.get(field)
+            return None
+
+        return {
+            "info": {
+                "device_serial": snapshot["device_serial"],
+                "captured_at": snapshot["updated_at"],
+                "sock_firmware": prop("oem_sock_version"),
+                "base_firmware": prop("oem_base_version"),
+                "flash_firmware": prop("oem_flash_version"),
+                "hardware_version": prop("hardware_version"),
+                "sock_mac": config("smac"),
+                "base_mac": config("bmac"),
+            }
+        }
+
+    @app.get("/share/{token}/api/device-info")
+    async def shared_device_info(
+        token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH),
+        account: int | None = Query(default=None, ge=1),
+        device: str | None = Query(default=None),
+    ):
+        _require_share_token(token, settings)
+        snapshot = await store.get_device_snapshot(
+            account_ids=await _share_scope(account), device_serial=device
         )
         if snapshot is None:
             return {"info": None}
@@ -859,13 +956,19 @@ def create_app(
 
     @app.get("/share/{token}/api/readings")
     async def shared_readings(
-        token: str = Path(min_length=20),
+        token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH),
         hours: int | None = Query(default=None, ge=1, le=24 * 365),
         limit: int = Query(default=5000, ge=1, le=100_000),
         device: str | None = Query(default=None),
+        account: int | None = Query(default=None, ge=1),
     ):
         _require_share_token(token, settings)
-        rows = await store.get_analysis_readings(hours=hours, limit=limit, device_serial=device)
+        rows = await store.get_analysis_readings(
+            hours=hours,
+            limit=limit,
+            device_serial=device,
+            account_ids=await _share_scope(account),
+        )
         return [_reading_response(row) for row in rows]
 
     @app.get("/api/summary")
@@ -881,12 +984,15 @@ def create_app(
 
     @app.get("/share/{token}/api/summary")
     async def shared_summary(
-        token: str = Path(min_length=20),
+        token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH),
         hours: int | None = Query(default=None, ge=1, le=24 * 365),
         device: str | None = Query(default=None),
+        account: int | None = Query(default=None, ge=1),
     ):
         _require_share_token(token, settings)
-        return await store.get_summary(hours=hours, device_serial=device)
+        return await store.get_summary(
+            hours=hours, device_serial=device, account_ids=await _share_scope(account)
+        )
 
     @app.get("/api/insights")
     async def insights(
@@ -902,13 +1008,17 @@ def create_app(
 
     @app.get("/share/{token}/api/insights")
     async def shared_insights(
-        token: str = Path(min_length=20),
+        token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH),
         hours: int | None = Query(default=None, ge=1, le=24 * 365),
         device: str | None = Query(default=None),
+        account: int | None = Query(default=None, ge=1),
     ):
         _require_share_token(token, settings)
-        rows = await store.get_analysis_readings(hours=hours, limit=100_000, device_serial=device)
-        rows = await store.exclude_challenge_readings(rows)
+        ids = await _share_scope(account)
+        rows = await store.get_analysis_readings(
+            hours=hours, limit=100_000, device_serial=device, account_ids=ids
+        )
+        rows = await store.exclude_challenge_readings(rows, account_ids=ids)
         return build_insights(rows)
 
     async def _prefs_for(user: dict, ids: list[int]) -> dict:
@@ -962,15 +1072,23 @@ def create_app(
 
     @app.get("/share/{token}/api/rollups")
     async def shared_rollups(
-        token: str = Path(min_length=20),
+        token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH),
         bucket: Literal["5m", "10m", "15m", "30m", "hour", "6h", "12h", "day"] = Query(default="hour"),
         hours: int | None = Query(default=None, ge=1, le=24 * 365),
         device: str | None = Query(default=None),
+        account: int | None = Query(default=None, ge=1),
     ):
         _require_share_token(token, settings)
-        rows = await store.get_analysis_readings(hours=hours, limit=300_000, device_serial=device)
-        rows = await store.exclude_challenge_readings(rows)
-        return {"bucket": bucket, "rollups": build_rollups(rows, bucket=bucket)}
+        ids = await _share_scope(account)
+        o2_warn, o2_critical = resolve_o2_thresholds(await _prefs_for_ids(ids))
+        rows = await store.get_analysis_readings(
+            hours=hours, limit=300_000, device_serial=device, account_ids=ids
+        )
+        rows = await store.exclude_challenge_readings(rows, account_ids=ids)
+        return {
+            "bucket": bucket,
+            "rollups": build_rollups(rows, bucket=bucket, o2_warn=o2_warn, o2_critical=o2_critical),
+        }
 
 
     @app.get("/api/notifications")
@@ -992,14 +1110,21 @@ def create_app(
 
     @app.get("/share/{token}/api/notifications")
     async def shared_notifications(
-        token: str = Path(min_length=20),
+        token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH),
         hours: int | None = Query(default=None, ge=1, le=24 * 365),
         limit: int = Query(default=50, ge=1, le=500),
         offset: int = Query(default=0, ge=0),
         device: str | None = Query(default=None),
+        account: int | None = Query(default=None, ge=1),
     ):
         _require_share_token(token, settings)
-        return await store.get_notifications(hours=hours, limit=limit, offset=offset, device_serial=device)
+        return await store.get_notifications(
+            hours=hours,
+            limit=limit,
+            offset=offset,
+            device_serial=device,
+            account_ids=await _share_scope(account),
+        )
 
     @app.get("/api/oxygen-challenges")
     async def oxygen_challenges(
@@ -1020,14 +1145,21 @@ def create_app(
 
     @app.get("/share/{token}/api/oxygen-challenges")
     async def shared_oxygen_challenges(
-        token: str = Path(min_length=20),
+        token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH),
         hours: int | None = Query(default=None, ge=1, le=24 * 365),
         limit: int = Query(default=100, ge=1, le=500),
         offset: int = Query(default=0, ge=0),
         device: str | None = Query(default=None),
+        account: int | None = Query(default=None, ge=1),
     ):
         _require_share_token(token, settings)
-        return await store.get_oxygen_challenges(hours=hours, limit=limit, offset=offset, device_serial=device)
+        return await store.get_oxygen_challenges(
+            hours=hours,
+            limit=limit,
+            offset=offset,
+            device_serial=device,
+            account_ids=await _share_scope(account),
+        )
 
     @app.post("/api/oxygen-challenges")
     async def create_oxygen_challenge(
@@ -1073,12 +1205,14 @@ def create_app(
 
     @app.get("/share/{token}/api/oxygen-challenges/{challenge_id}")
     async def shared_oxygen_challenge(
-        token: str = Path(min_length=20),
+        token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH),
         challenge_id: int = Path(ge=1),
     ):
         _require_share_token(token, settings)
         try:
-            return await store.get_oxygen_challenge(challenge_id)
+            return await store.get_oxygen_challenge(
+                challenge_id, account_ids=await _share_scope(None)
+            )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Challenge not found") from exc
 
@@ -1149,6 +1283,32 @@ def create_app(
         )
         return [_reading_response(row) for row in rows]
 
+    @app.get("/share/{token}/api/readings/window")
+    async def shared_readings_window(
+        token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH),
+        around: str = Query(min_length=10),
+        span: int = Query(default=45, ge=5, le=24 * 60),
+        account: int | None = Query(default=None, ge=1),
+    ):
+        _require_share_token(token, settings)
+        try:
+            center = datetime.fromisoformat(around.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid timestamp") from exc
+        if center.tzinfo is None:
+            center = center.replace(tzinfo=timezone.utc)
+        half = timedelta(minutes=span / 2)
+        try:
+            window_start, window_end = center - half, center + half
+        except OverflowError as exc:
+            raise HTTPException(status_code=400, detail="Invalid timestamp") from exc
+        rows = await store.get_readings_window(
+            start=window_start,
+            end=window_end,
+            account_ids=await _share_scope(account),
+        )
+        return [_reading_response(row) for row in rows]
+
     @app.get("/api/oxygen-dips/window")
     async def oxygen_dips_window(
         around: str = Query(min_length=10),
@@ -1193,6 +1353,50 @@ def create_app(
             "events": [event.to_dict() for event in events],
         }
 
+    @app.get("/share/{token}/api/oxygen-dips/window")
+    async def shared_oxygen_dips_window(
+        token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH),
+        around: str = Query(min_length=10),
+        span: int = Query(default=45, ge=5, le=24 * 60),
+        account: int | None = Query(default=None, ge=1),
+    ):
+        _require_share_token(token, settings)
+        try:
+            center = datetime.fromisoformat(around.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid timestamp") from exc
+        if center.tzinfo is None:
+            center = center.replace(tzinfo=timezone.utc)
+        half = timedelta(minutes=span / 2)
+        try:
+            window_start, window_end = center - half, center + half
+        except OverflowError as exc:
+            raise HTTPException(status_code=400, detail="Invalid timestamp") from exc
+        ids = await _share_scope(account)
+        prefs = await _prefs_for_ids(ids)
+        o2_warn, o2_critical = resolve_o2_thresholds(prefs)
+        rows = await store.get_readings_window(
+            start=window_start,
+            end=window_end,
+            account_ids=ids,
+        )
+        dips = dips_overlapping_window(
+            find_raw_oxygen_dips(
+                rows,
+                o2_warn=o2_warn,
+                movement_source=movement_source_from_prefs(prefs),
+            ),
+            window_start,
+            window_end,
+        )
+        events = group_dips_into_events(dips)
+        return {
+            "o2_warn": o2_warn,
+            "o2_critical": o2_critical,
+            "dips": [dip.to_dict() for dip in dips],
+            "events": [event.to_dict() for event in events],
+        }
+
     @app.get("/api/reports/oxygen-dips.pdf")
     async def oxygen_dips_pdf(
         date_value: str | None = Query(default=None, alias="date"),
@@ -1209,6 +1413,82 @@ def create_app(
         if date_value:
             token = date_value.strip().lower()
             if token == TODAY_DATE_TOKEN:
+                report_day = today
+            else:
+                try:
+                    report_day = date.fromisoformat(date_value)
+                except ValueError as exc:
+                    raise HTTPException(
+                        status_code=400, detail="date must be today or YYYY-MM-DD"
+                    ) from exc
+        else:
+            report_day = today - timedelta(days=1)
+        day_start, day_end = local_day_bounds(report_day, tz)
+        partial_day = report_day == today
+        window_end = extracted_at.astimezone(day_end.tzinfo) if partial_day else day_end
+        query_end = (
+            window_end + EXTRACTION_END_SLACK
+            if partial_day
+            else day_end + DAY_CONTEXT_PADDING
+        )
+        o2_warn, o2_critical = resolve_o2_thresholds(prefs)
+        rows = await store.get_analysis_readings(
+            hours=None,
+            limit=100_000,
+            device_serial=device,
+            account_ids=ids,
+            start=day_start - DAY_CONTEXT_PADDING,
+            end=query_end,
+        )
+        report = build_dip_report(
+            rows,
+            o2_warn=o2_warn,
+            o2_critical=o2_critical,
+            movement_source=movement_source_from_prefs(prefs),
+            day_start=day_start,
+            day_end=window_end + EXTRACTION_END_SLACK if partial_day else day_end,
+        )
+        baby_name = prefs.get("baby_name") if isinstance(prefs.get("baby_name"), str) else None
+        pdf_bytes = render_oxygen_dip_pdf(
+            report,
+            day_iso=report_day.isoformat(),
+            tz=tz,
+            baby_name=baby_name.strip() if baby_name else None,
+            window_start=day_start,
+            window_end=window_end,
+            extracted_at=extracted_at,
+            partial_day=partial_day,
+        )
+        filename = (
+            pdf_filename(report_day.isoformat(), extracted_at, tz)
+            if partial_day
+            else pdf_filename(report_day.isoformat())
+        )
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.get("/share/{token}/api/reports/oxygen-dips.pdf")
+    async def shared_oxygen_dips_pdf(
+        token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH),
+        date_value: str | None = Query(default=None, alias="date"),
+        device: str | None = Query(default=None),
+        account: int | None = Query(default=None, ge=1),
+    ) -> Response:
+        _require_share_token(token, settings)
+        ids = await _share_scope(account)
+        prefs = await _prefs_for_ids(ids)
+        tz = account_timezone(prefs)
+        extracted_at = datetime.now(tz)
+        today = extracted_at.date()
+        if date_value:
+            date_token = date_value.strip().lower()
+            if date_token == TODAY_DATE_TOKEN:
                 report_day = today
             else:
                 try:
@@ -1388,6 +1668,19 @@ def create_app(
         )
         return {"events": events}
 
+    @app.get("/share/{token}/api/events")
+    async def shared_care_events(
+        token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH),
+        hours: int | None = Query(default=48, ge=1, le=24 * 365),
+        limit: int = Query(default=500, ge=1, le=2000),
+        account: int | None = Query(default=None, ge=1),
+    ):
+        _require_share_token(token, settings)
+        events = await store.get_care_events(
+            hours=hours, limit=limit, account_ids=await _share_scope(account)
+        )
+        return {"events": events}
+
     @app.post("/api/events")
     async def create_care_event(
         payload: dict[str, object] = JSON_BODY,
@@ -1527,12 +1820,15 @@ def create_app(
 
     @app.get("/share/{token}/api/widget")
     async def shared_widget(
-        token: str = Path(min_length=20),
+        token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH),
         hours: int = Query(default=24, ge=1, le=24 * 30),
         device: str | None = Query(default=None),
+        account: int | None = Query(default=None, ge=1),
     ):
         _require_share_token(token, settings)
-        return await _widget_payload(store, hours=hours, device=device)
+        return await _widget_payload(
+            store, hours=hours, device=device, account_ids=await _share_scope(account)
+        )
 
     return app
 

@@ -1,7 +1,7 @@
 """The Data workbench: full charts, tables, exports. Rendered through the shared
-app shell for signed-in users; share links get a standalone themed page."""
+app shell for signed-in users and for read-only share links."""
 
-from app.shell import OXYGEN_LEVELS_JS, THEME_RESOLVER, render_shell
+from app.shell import render_shell
 
 DATA_HEAD = r"""  <meta name="theme-color" content="#122033" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -1386,7 +1386,7 @@ DATA_BODY = r"""
       const intervalSelect = el('pollIntervalSetting');
       if (intervalSelect) intervalSelect.value = String(account?.poll_interval_seconds || 5);
       el('profileMenuSubtitle').textContent = `${deviceName}${account?.status && account.status !== 'active' ? ` · ${account.status.replace('_', ' ')}` : ''}`;
-      el('profileMenuWrap')?.classList.toggle('share-only-hidden', SHARE_MODE);
+      el('profileMenuWrap')?.classList.toggle('share-only-hidden', false);
     }
 
     function setUrlAccount(account) {
@@ -1409,7 +1409,6 @@ DATA_BODY = r"""
     }
 
     async function loadAccounts() {
-      if (SHARE_MODE) return;
       try {
         const data = await fetchJson(`${API_BASE}/api/accounts`);
         accounts = data.accounts || [];
@@ -3057,8 +3056,8 @@ DATA_BODY = r"""
     }
 
     if (SHARE_MODE) {
-      el('o2AddMenu').innerHTML = '<span class="small">Open the full dashboard to add O₂ challenges.</span>';
-      el('o2AddMenuToggle').title = 'Open the full dashboard to add O₂ challenges';
+      el('o2AddMenuToggle')?.classList.add('share-only-hidden');
+      el('o2AddMenu')?.classList.add('hidden');
     }
 
 
@@ -3224,29 +3223,15 @@ DATA_BODY = r"""
 
 
 def render_dashboard(api_base: str = "", *, share_mode: bool = False) -> str:
-    newline = chr(10)
-    head = DATA_HEAD
-    if share_mode:
-        parts = [
-            "<!doctype html>",
-            '<html lang="en">',
-            "<head>",
-            '  <meta charset="utf-8" />',
-            '  <meta name="viewport" content="width=device-width, initial-scale=1" />',
-            "  <title>Owlet Dashboard - shared view</title>",
-            THEME_RESOLVER,
-            '  <link rel="stylesheet" href="/theme.css" />',
-            head,
-            "</head>",
-            '<body class="themed">',
-            OXYGEN_LEVELS_JS,
-            DATA_BODY,
-            "</body>",
-            "</html>",
-        ]
-        page = newline.join(parts)
-    else:
-        page = render_shell(view="data", title="Data", head=head, body=DATA_BODY, wide=True)
+    page = render_shell(
+        view="data",
+        title="Data",
+        head=DATA_HEAD,
+        body=DATA_BODY,
+        wide=True,
+        share_mode=share_mode,
+        share_base=api_base,
+    )
     return (
         page.replace("__API_BASE__", api_base)
         .replace("__SHARE_MODE__", "true" if share_mode else "false")

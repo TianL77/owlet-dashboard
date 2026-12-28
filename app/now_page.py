@@ -349,6 +349,7 @@ NOW_BODY = (
 
 NOW_SCRIPTS = """<script src="/insights.js"></script>
   <script>
+    const SHARE_MODE = !!window.OWLET_SHARE_MODE;
     const I = window.OwletInsights;
     const el = id => document.getElementById(id);
     const pad = n => String(n).padStart(2, '0');
@@ -1244,8 +1245,8 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       const feedTotals = feedTotalsText(feeds);
       const feedLine = !FEEDS_ON ? ''
         : feeds.length
-          ? `<span><b>${feeds.length}</b> feed${feeds.length === 1 ? '' : 's'}${feedTotals ? ' · <b>' + feedTotals + '</b>' : ''}, last at ${fmtClock(new Date(feeds[feeds.length - 1].x))}<button class="prep-feed-btn" id="logFeedBtn">+ feed</button></span>`
-          : '<span>No feeds logged today.<button class="prep-feed-btn" id="logFeedBtn">+ feed</button></span>';
+          ? `<span><b>${feeds.length}</b> feed${feeds.length === 1 ? '' : 's'}${feedTotals ? ' · <b>' + feedTotals + '</b>' : ''}, last at ${fmtClock(new Date(feeds[feeds.length - 1].x))}${SHARE_MODE ? '' : '<button class="prep-feed-btn" id="logFeedBtn">+ feed</button>'}</span>`
+        : `<span>No feeds logged today.${SHARE_MODE ? '' : '<button class="prep-feed-btn" id="logFeedBtn">+ feed</button>'}</span>`;
 
       return `<div class="prep card">
         <div class="prep-top"><b>Ready for tonight?</b><span>${nightNote}</span></div>
@@ -1296,7 +1297,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
           <span>${day}${fmtClock(new Date(f.x))}</span>
           <span class="mut">${feedWhatText(f)}</span>
           <b></b>
-          <button type="button" class="row-del" data-del="${f.id}" title="Remove this feed">✕</button>
+          ${SHARE_MODE ? '' : `<button type="button" class="row-del" data-del="${f.id}" title="Remove this feed">✕</button>`}
         </div>`;
       }).join('');
     }
@@ -1340,7 +1341,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       const summary = today.length
         ? `<div class="o2-state"><b>${today.length} feed${today.length === 1 ? '' : 's'} today${totals ? ' · ' + totals : ''}</b>
             <span>last at ${fmtClock(new Date(last.x))} · ${fmtDur((Date.now() - last.x) / 1000)} ago</span></div>${feedDayStrip(today)}`
-        : `<div class="o2-state"><b>No feeds logged today</b><span>log the first one below</span></div>`;
+        : `<div class="o2-state"><b>No feeds logged today</b><span>${SHARE_MODE ? 'none recorded yet' : 'log the first one below'}</span></div>`;
       const typeSeg = [['bottle', 'Bottle'], ['nursing', 'Nursing'], ['solids', 'Solids']]
         .map(([value, label]) => `<button type="button" data-ftype="${value}" class="${feedType === value ? 'sel' : ''}">${label}</button>`)
         .join('');
@@ -1362,18 +1363,21 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       const now = new Date();
       const timeValue = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       const history = feedHistoryRows();
-      openSheet('Feeds',
-        `${summary}
+      const logForm = SHARE_MODE ? '' : `
         <h3 class="section-title" style="margin:14px 0 8px">Type</h3>
         <div class="flow-presets" id="feedTypes">${typeSeg}</div>
         ${amountBlock}
         <div class="feed-logrow">
           <label>at <input type="time" id="feedTime" value="${timeValue}" /></label>
           <button class="o2-action" id="feedLog" type="button">Log feed</button>
-        </div>
+        </div>`;
+      openSheet('Feeds',
+        `${summary}
+        ${logForm}
         ${history ? '<h3 class="section-title" style="margin-top:18px">Last few days</h3>' + history : ''}
         <p class="note">Feeds feed the insights: the prep card counts the day, the evening report
-          totals it, and Rhythms watches how O₂ behaves around feeds. ✕ removes a mistake.</p>`);
+          totals it, and Rhythms watches how O₂ behaves around feeds.${SHARE_MODE ? '' : ' ✕ removes a mistake.'}</p>`);
+      if (SHARE_MODE) return;
       el('feedTypes').addEventListener('click', event => {
         const type = event.target.dataset && event.target.dataset.ftype;
         if (!type) return;
@@ -1532,7 +1536,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
           <span>${day}${fmtClock(new Date(span.start))} – ${endText}</span>
           <span class="mut">${esc(span.flow || '')}</span>
           <b>${fmtDur(duration / 1000)}</b>
-          ${ids ? `<button type="button" class="row-del" data-del="${ids}" title="Remove this session from the log">✕</button>` : ''}
+          ${!SHARE_MODE && ids ? `<button type="button" class="row-del" data-del="${ids}" title="Remove this session from the log">✕</button>` : ''}
         </div>`;
       }).join('');
     }
@@ -1550,14 +1554,17 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       const flowLabel = o2State.on ? 'Change flow (logs the change)' : 'Flow';
       const history = o2HistoryRows();
       sheetRerender = o2Sheet;
-      openSheet('Supplemental O₂',
-        `${stateBlock}
+      const writeControls = SHARE_MODE ? '' : `
         <h3 class="section-title" style="margin-bottom:8px">${flowLabel}</h3>
         <div class="flow-presets" id="flowPresets">${flows}</div>
-        ${action}
+        ${action}`;
+      openSheet('Supplemental O₂',
+        `${stateBlock}
+        ${writeControls}
         ${history ? '<h3 class="section-title" style="margin-top:18px">Recent sessions</h3>' + history : ''}
         <p class="note">Every on/off is a logged event — the charts shade on-O₂ time, and Rhythms
-          compares how ${PRON.subj} ${PRON.does} on oxygen vs off. ✕ removes a mislogged session.</p>`);
+          compares how ${PRON.subj} ${PRON.does} on oxygen vs off.${SHARE_MODE ? '' : ' ✕ removes a mislogged session.'}</p>`);
+      if (SHARE_MODE) return;
       el('flowPresets').addEventListener('click', async event => {
         const flow = event.target.dataset && event.target.dataset.flow;
         if (!flow) return;
@@ -1698,7 +1705,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       });
       chart.addEventListener('pointermove', scrub);
     }
-    if (el('o2ToggleBtn')) {
+    if (el('o2ToggleBtn') && !SHARE_MODE) {
       el('o2ToggleBtn').addEventListener('pointerdown', event => event.stopPropagation());
       el('o2ToggleBtn').addEventListener('click', event => {
         event.stopPropagation();
@@ -1944,7 +1951,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
             <span>${o2State.on && o2State.flow ? esc(o2State.flow) : 'supplemental oxygen'}</span>
             <span class="sub">${o2State.since
               ? `since ${fmtClock(new Date(o2State.since))} · ${fmtDur((Date.now() - o2State.since) / 1000)}`
-              : 'tap to log on/off'}</span></button>
+              : (SHARE_MODE ? 'tap for detail' : 'tap to log on/off')}</span></button>
           ${(() => {
             if (!FEEDS_ON) return '';
             const feedsToday = feedsSince(today.start.getTime());
@@ -1954,7 +1961,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
               <b>${feedsToday.length}</b><span>feed${feedsToday.length === 1 ? '' : 's'} today</span>
               <span class="sub">${lastFeed
                 ? `${totals ? totals + ' · ' : ''}last ${fmtDur((Date.now() - lastFeed.x) / 1000)} ago`
-                : 'tap to log'}</span></button>`;
+                : (SHARE_MODE ? 'tap for detail' : 'tap to log')}</span></button>`;
           })()}
         </div>
         ${prepCardMarkup()}
@@ -2057,11 +2064,13 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
   </script>"""
 
 
-def render_now_page() -> str:
+def render_now_page(*, share_mode: bool = False, share_base: str = "") -> str:
     return render_shell(
         view="now",
         title="Today",
         head=NOW_HEAD,
         body=NOW_BODY,
         scripts=NOW_SCRIPTS,
+        share_mode=share_mode,
+        share_base=share_base,
     )

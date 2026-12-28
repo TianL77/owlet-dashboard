@@ -562,7 +562,7 @@ async def test_dashboard_endpoint_serves_html(tmp_path):
     assert "showCryptoEnabled" not in response.text
     assert "updateCurrentAccountPreference" in response.text
     assert "show_crypto" not in response.text
-    assert "el('profileMenuWrap')?.classList.toggle('share-only-hidden', SHARE_MODE);" in response.text
+    assert "el('profileMenuWrap')?.classList.toggle('share-only-hidden', false);" in response.text
     assert "cluster.classList.toggle('hidden', SHARE_MODE);" in response.text
     assert "/api/accounts" in response.text
     assert "has_refresh_token" not in response.text
@@ -890,6 +890,7 @@ async def test_share_link_serves_read_only_dashboard_and_api_without_basic_auth(
 
     with client_for(app, session) as client:
         dashboard = client.get(f"/share/{token}")
+        data_page = client.get(f"/share/{token}/data")
         readings = client.get(f"/share/{token}/api/readings?include_raw=true")
         summary = client.get(f"/share/{token}/api/summary?limit=100000&hours=24")
         insights = client.get(f"/share/{token}/api/insights?limit=100000&hours=24")
@@ -899,12 +900,18 @@ async def test_share_link_serves_read_only_dashboard_and_api_without_basic_auth(
         normal_api = anonymous.get("/api/readings")
 
     assert dashboard.status_code == 200
-    assert f'const API_BASE = "/share/{token}";' in dashboard.text
-    assert "Shared read-only view" in dashboard.text
+    assert "status-line" in dashboard.text
+    assert f'href="/share/{token}/night"' in dashboard.text
+    assert f'href="/share/{token}/data"' in dashboard.text
+    assert 'id="profileMenuToggle"' in dashboard.text
+    assert data_page.status_code == 200
+    assert f'const API_BASE = "/share/{token}";' in data_page.text
+    assert "Shared read-only view" in data_page.text
     assert 'rel="manifest"' not in dashboard.text
-    assert "serviceWorker.register" not in dashboard.text
-    assert 'id="installOffer"' not in dashboard.text
-    assert 'id="pushGuide"' not in dashboard.text
+    assert "if (!window.OWLET_SHARE_MODE && window.isSecureContext && 'serviceWorker' in navigator" in dashboard.text
+    assert 'id="installOffer"' in dashboard.text
+    assert "body.share-mode #installOffer" in dashboard.text
+    assert 'id="pushGuide"' in dashboard.text
     assert readings.status_code == 200
     assert readings.json()[0]["heart_rate"] == 120
     assert "raw" not in readings.json()[0]

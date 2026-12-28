@@ -66,6 +66,8 @@ Analytics endpoints:
 
 The same compact widget payload is available on the tokenized share path at `/share/<token>/api/widget?hours=24`. iOS PWAs cannot create native Home Screen or Lock Screen widgets, but apps like Widgy or Scriptable can poll this JSON URL for a private glanceable widget.
 
+When `OWLET_SHARE_TOKEN` is set, `/share/<token>` opens the same read-only Today dashboard the signed-in owner sees, with Tonight, Rhythms, and Data under `/share/<token>/night`, `/share/<token>/rhythms`, and `/share/<token>/data`. Matching GET APIs live under `/share/<token>/api/...`, including care events, dip inspection windows, and the daily O₂ dip PDF. Share links cannot sign in, change settings, log care events, or register for push.
+
 ## Run tests
 
 ```bash
