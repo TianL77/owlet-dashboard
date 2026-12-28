@@ -234,6 +234,8 @@ async def test_share_pages_keep_detail_inspect_controls_and_prefix_workbench_lin
         assert 'id="focusBackdrop"' in html
         assert 'id="focusDataLink"' in html
         assert "body.share-mode #logFeedBtn" in html
+        assert "body.share-mode #feedLog" in html
+        assert "body.share-mode #feedCareNote" in html
         assert "body.share-mode #openSettings" in html
         assert 'href="/login"' not in html
 

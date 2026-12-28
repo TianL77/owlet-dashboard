@@ -214,7 +214,7 @@ def test_motion_artifact_does_not_start_or_extend_a_dip():
     assert find_raw_oxygen_dips(rows, o2_warn=90) == []
 
 
-def test_motion_trims_recovery_so_duration_is_not_exaggerated():
+def test_brief_motion_does_not_split_a_continuous_low_o2_stretch():
     rows = [
         _reading(0, oxygen=97, movement=1, sleep_state="8"),
         _reading(5, oxygen=88, movement=2, sleep_state="8"),
@@ -224,21 +224,51 @@ def test_motion_trims_recovery_so_duration_is_not_exaggerated():
         _reading(25, oxygen=84, movement=4, sleep_state="1"),
         _reading(30, oxygen=94, movement=1, sleep_state="1"),
     ]
+    dips = find_raw_oxygen_dips(rows, o2_warn=90, o2_critical=86)
+    assert len(dips) == 1
+    stretch = dips[0]
+    assert stretch.status == "recovered"
+    assert stretch.ended_at_motion is False
+    assert stretch.start_at == rows[1].recorded_at
+    assert stretch.recovery_at == rows[6].recorded_at
+    assert stretch.duration_seconds == 25
+    assert stretch.lowest_oxygen == 84
+    assert stretch.elevated_movement_seconds == 10
+    assert stretch.seconds_below_critical == 10
+    assert stretch.recovery_seconds == 5
+    assert stretch.quiet_low_seconds == 15
+
+
+def test_motion_sample_at_or_above_warn_ends_an_open_stretch():
+    rows = [
+        _reading(0, oxygen=88, movement=2),
+        _reading(5, oxygen=87, movement=3),
+        _reading(10, oxygen=93, movement=22),
+        _reading(15, oxygen=96, movement=1),
+    ]
     dips = find_raw_oxygen_dips(rows, o2_warn=90)
-    assert len(dips) == 2
-    trimmed = dips[0]
-    assert trimmed.status == "interrupted_motion"
-    assert trimmed.ended_at_motion is True
-    assert trimmed.recovery_at is None
-    assert trimmed.start_at == rows[1].recorded_at
-    assert trimmed.last_low_at == rows[2].recorded_at
-    assert trimmed.duration_seconds == 10
-    assert trimmed.lowest_oxygen == 87
-    later = dips[1]
-    assert later.status == "recovered"
-    assert later.start_at == rows[5].recorded_at
-    assert later.duration_seconds == LIVE_POLL_INTERVAL_SECONDS
-    assert later.sleep_state_summary == "Awake"
+    assert len(dips) == 1
+    assert dips[0].status == "interrupted_motion"
+    assert dips[0].ended_at_motion is True
+    assert dips[0].duration_seconds == 10
+    assert dips[0].recovery_at is None
+
+
+def test_prolonged_desaturation_survives_brief_motion_for_summary_filter():
+    rows = [_reading(0, oxygen=97, movement=1)]
+    offset = 5
+    for index in range(33):
+        oxygen = 85 if index == 16 else 88
+        movement = 22 if index in {8, 9} else 2
+        rows.append(_reading(offset, oxygen=oxygen, movement=movement))
+        offset += 5
+    rows.append(_reading(offset, oxygen=94, movement=1))
+    dips = find_raw_oxygen_dips(rows, o2_warn=90)
+    assert len(dips) == 1
+    assert dips[0].duration_seconds >= 45
+    report = build_dip_report(rows, o2_warn=90, min_duration_seconds=SUMMARY_MIN_DURATION_SECONDS)
+    assert report["filtered_dip_count"] == 1
+    assert report["dips"][0].lowest_oxygen == 85
 
 
 def test_awake_dip_with_quiet_movement_is_kept_and_labelled():

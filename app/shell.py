@@ -1681,7 +1681,7 @@ SHELL_JS = """<script>
     var filterBar = '<div class="focus-dip-filter">'
       + '<button type="button" data-min-duration="0"' + (minDuration ? '' : ' class="active"') + '>All dips</button>'
       + '<button type="button" data-min-duration="' + FOCUS_DIP_MIN_DURATION_SECONDS + '"'
-      + (minDuration ? ' class="active"' : '') + '>Clean duration ≥ ' + FOCUS_DIP_MIN_DURATION_SECONDS + 's</button>'
+      + (minDuration ? ' class="active"' : '') + '>Duration ≥ ' + FOCUS_DIP_MIN_DURATION_SECONDS + 's</button>'
       + '</div>';
     if (!allDips.length) {
       box.innerHTML = '<p class="focus-dips-empty">No individual raw dips below ' + warn + '% in this window.</p>';
@@ -1698,21 +1698,28 @@ SHELL_JS = """<script>
       var gap = dip.gap_before_next_seconds == null ? '—' : (dip.gap_before_next_seconds + 's');
       var move = dip.peak_movement == null ? '—'
         : ('peak ' + Math.round(dip.peak_movement) + (dip.movement_elevated ? ' · elevated' : ' · quiet'));
-      if (dip.ended_at_motion) move += ' · motion-trimmed';
+      if (dip.elevated_movement_seconds) move += ' · ' + dip.elevated_movement_seconds + 's elevated';
+      if (dip.ended_at_motion) move += ' · ended at motion';
       var hr = dip.heart_rate_at_lowest == null ? '—' : (Math.round(dip.heart_rate_at_lowest) + ' bpm');
       var sleep = dip.sleep_state_summary || 'Unknown';
+      var crit = dip.seconds_below_critical == null ? '' : (' · ' + dip.seconds_below_critical + 's below ' + critical + '%');
+      var recov = dip.recovery_seconds == null ? '' : (' · recovered in ' + dip.recovery_seconds + 's from nadir');
       var backfill = dip.from_backfill
         ? '<div class="focus-dip-note">Imported Owlet history (10-minute averages) — per-second timing is not available.</div>'
         : '';
       var motionNote = dip.ended_at_motion
-        ? '<div class="focus-dip-note">Ended at motion — clean duration uses only still readings with movement below '
-          + FOCUS_MOVEMENT_ARTIFACT_THRESHOLD + '.</div>'
-        : '';
+        ? '<div class="focus-dip-note">Ended when a motion sample reached ' + warn
+          + '% or higher. Brief motion while O₂ stayed below ' + warn + '% remains inside the stretch.</div>'
+        : (dip.elevated_movement_seconds
+          ? '<div class="focus-dip-note">Includes ' + dip.elevated_movement_seconds
+            + 's of elevated movement while O₂ stayed below ' + warn + '%.</div>'
+          : '');
       return '<article class="focus-dip card">'
         + '<header><b>' + focusClockSeconds(dip.start_at) + '</b>'
         + '<span>recovered ' + escapeHtml(recovery) + '</span>'
         + '<span class="depth">' + Number(dip.lowest_oxygen).toFixed(1) + '%</span></header>'
         + '<p>' + dip.duration_seconds + 's under ' + warn + '% · HR ' + hr
+        + crit + recov
         + ' · gap to next ' + gap + ' · movement ' + escapeHtml(move)
         + ' · ' + escapeHtml(sleep) + '</p>'
         + focusDipOverlayChart(dip, rows, warn, critical)
@@ -2161,6 +2168,9 @@ def render_shell(
     body.share-mode .row-del,
     body.share-mode #logFeedBtn,
     body.share-mode #feedLog,
+    body.share-mode #feedCareNote,
+    body.share-mode #feedNote,
+    body.share-mode #feedTime,
     body.share-mode #o2Action,
     body.share-mode #flowPresets,
     body.share-mode #feedTypes,

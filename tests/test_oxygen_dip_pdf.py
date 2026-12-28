@@ -11,7 +11,6 @@ from app.owlet_history import HistoryMinute
 from app.oxygen_dip_report import (
     PDF_BACKFILL_NOTICE,
     PDF_INTERVAL_VALUES_CAPTION,
-    PDF_SUMMARY_FILTER_NOTE,
     PDF_ZERO_DIP_MESSAGE,
     PDF_ZERO_SUMMARY_DIP_MESSAGE,
     choose_overlay_label_indexes,
@@ -75,6 +74,9 @@ async def test_pdf_defaults_to_previous_local_day_and_starts_with_pdf_magic(bund
     assert f"owlet-o2-dips-{yesterday.isoformat()}.pdf" in response.headers["content-disposition"]
     text = response.content.decode("latin-1", errors="ignore")
     assert "Individual raw dips" in text
+    assert "Episode summary" in text
+    assert "Feed-cycle breakdown" in text
+    assert "Sleep-state breakdown" in text
     assert "86.0%" in text or "86%" in text
 
 
@@ -86,6 +88,8 @@ async def test_pdf_explicit_date_and_zero_dip_day(bundle):
     assert "owlet-o2-dips-2026-07-01.pdf" in response.headers["content-disposition"]
     text = response.content.decode("latin-1", errors="ignore")
     assert PDF_ZERO_DIP_MESSAGE in text
+    assert "Episode summary" in text
+    assert "estimated 3-hour anchors" in text
     bad = bundle["client"].get(PDF_URL, params={"date": "07-01-2026", "tz": "America/New_York"})
     assert bad.status_code == 400
 
@@ -221,6 +225,7 @@ async def test_pdf_per_dip_overlay_includes_zero_movement_and_window_bounds(bund
     assert "146" in text
     assert "Sleep state" in text
     assert "Light sleep" in text
+    assert "Episode summary" in text
 
 
 def test_overlay_label_indexes_cover_short_and_long_dips_including_nadir():
@@ -301,7 +306,7 @@ async def test_summary_pdf_keeps_only_clean_dips_of_at_least_45_seconds(bundle):
     # fpdf escapes parentheses in PDF string literals.
     assert "Oxygen Dip Summary Report" in summary_text
     assert "45s" in summary_text
-    assert PDF_SUMMARY_FILTER_NOTE in summary_text
+    assert "Continuous duration >= 45s" in summary_text
     assert "Raw dips: 2" in summary_text
     assert "Dips >= 45s: 1" in summary_text
     empty = bundle["client"].get(
@@ -314,3 +319,91 @@ async def test_summary_pdf_keeps_only_clean_dips_of_at_least_45_seconds(bundle):
     )
     empty_text = empty.content.decode("latin-1", errors="ignore")
     assert PDF_ZERO_SUMMARY_DIP_MESSAGE in empty_text
+
+
+@pytest.mark.asyncio
+async def test_pdf_uses_logged_feeds_and_labels_event_trace_axes(bundle):
+    start = datetime(2026, 7, 2, 6, 0, tzinfo=UTC)
+    await _insert_series(
+        bundle["store"],
+        bundle["account"]["id"],
+        start,
+        [(0, 97, 0), (5, 88, 2), (10, 84, 18), (15, 85, 3), (20, 94, 1)],
+    )
+    created = bundle["client"].post(
+        "/api/events",
+        json={
+            "kind": "Feeding",
+            "at": start.isoformat(),
+            "method": "bottle",
+            "amount_ml": 80,
+            "note": "milk thickener",
+        },
+    )
+    assert created.status_code == 200
+    response = bundle["client"].get(
+        PDF_URL, params={"date": "2026-07-02", "tz": "America/New_York"}
+    )
+    assert response.status_code == 200
+    text = response.content.decode("latin-1", errors="ignore")
+    assert "Logged feeds from the care log" in text
+    assert "estimated 3-hour anchors" not in text
+    assert "Feed-cycle breakdown" in text
+    # Event traces now carry start/end clocks and Y-axis min/max labels.
+    assert "01:59:00" in text or "02:00:00" in text
+    assert "O2 %" in text
+    assert "HR bpm" in text
+    assert "%" in text
+
+
+@pytest.mark.asyncio
+async def test_summary_pdf_keeps_continuous_stretch_across_brief_motion(bundle):
+    start = datetime(2026, 7, 2, 6, 0, tzinfo=UTC)
+    samples = [(0, 97, 1)]
+    offset = 5
+    for index in range(12):
+        samples.append((offset, 85 if index == 6 else 88, 22 if index in {3, 4} else 2))
+        offset += 5
+    samples.append((offset, 95, 1))
+    await _insert_series(bundle["store"], bundle["account"]["id"], start, samples)
+    summary = bundle["client"].get(
+        PDF_URL,
+        params={
+            "date": "2026-07-02",
+            "tz": "America/New_York",
+            "min_duration_seconds": SUMMARY_MIN_DURATION_SECONDS,
+        },
+    )
+    text = summary.content.decode("latin-1", errors="ignore")
+    assert "Dips >= 45s: 1" in text
+    assert "No dips >= 45s" not in text
+
+
+@pytest.mark.asyncio
+async def test_summary_pdf_excludes_imported_averages_from_duration_filter(bundle):
+    store = bundle["store"]
+    account_id = bundle["account"]["id"]
+    start = datetime(2026, 7, 2, 6, 0, tzinfo=UTC)
+    await store.upsert_history_minutes(
+        account_id,
+        "SOCK1",
+        [
+            HistoryMinute(start, 140, 88.0, 1.0, "8", {"source": HISTORY_SOURCE}),
+            HistoryMinute(start + timedelta(minutes=1), 138, 87.0, 1.0, "8", {"source": HISTORY_SOURCE}),
+            HistoryMinute(start + timedelta(minutes=2), 130, 95.0, 0.0, "8", {"source": HISTORY_SOURCE}),
+        ],
+    )
+    summary = bundle["client"].get(
+        PDF_URL,
+        params={
+            "date": "2026-07-02",
+            "tz": "America/New_York",
+            "min_duration_seconds": SUMMARY_MIN_DURATION_SECONDS,
+        },
+    )
+    text = summary.content.decode("latin-1", errors="ignore")
+    assert "Dips >= 45s: 0" in text
+    full = bundle["client"].get(PDF_URL, params={"date": "2026-07-02", "tz": "America/New_York"})
+    full_text = full.content.decode("latin-1", errors="ignore")
+    assert "Imported Owlet history" in full_text
+    assert "Imported Owlet 10-minute average rows" in full_text

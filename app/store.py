@@ -1496,16 +1496,26 @@ class ReadingStore:
         hours: int | None = 24,
         limit: int = 500,
         account_ids: list[int] | None = None,
+        start: datetime | None = None,
+        end: datetime | None = None,
     ) -> list[dict[str, Any]]:
         await self.init()
         if account_ids is not None and not account_ids:
             return []
         where: list[str] = []
         params: list[Any] = []
-        if hours is not None:
+        if start is not None:
+            moment = start if start.tzinfo is not None else start.replace(tzinfo=timezone.utc)
+            where.append("at >= ?")
+            params.append(moment.astimezone(timezone.utc).isoformat())
+        elif hours is not None:
             cutoff = (datetime.now(timezone.utc) - timedelta(hours=int(hours))).isoformat()
             where.append("at >= ?")
             params.append(cutoff)
+        if end is not None:
+            moment = end if end.tzinfo is not None else end.replace(tzinfo=timezone.utc)
+            where.append("at < ?")
+            params.append(moment.astimezone(timezone.utc).isoformat())
         if account_ids is not None:
             placeholders = ",".join("?" for _ in account_ids)
             where.append(f"account_id IN ({placeholders})")
