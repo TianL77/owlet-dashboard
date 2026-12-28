@@ -6,9 +6,17 @@ from fastapi.testclient import TestClient
 
 from app.auth_store import AuthStore
 from app.main import create_app
-from app.models import HISTORY_SOURCE, normalize_reading
+from app.models import HISTORY_SOURCE, OwletReading, normalize_reading
 from app.owlet_history import HistoryMinute
-from app.oxygen_dip_report import PDF_BACKFILL_NOTICE, PDF_ZERO_DIP_MESSAGE
+from app.oxygen_dip_report import (
+    PDF_BACKFILL_NOTICE,
+    PDF_INTERVAL_VALUES_CAPTION,
+    PDF_ZERO_DIP_MESSAGE,
+    choose_overlay_label_indexes,
+    render_oxygen_dip_pdf,
+    thin_overlay_label_indexes,
+)
+from app.oxygen_dips import build_dip_report, find_raw_oxygen_dips
 from app.store import ReadingStore
 from tests.conftest import make_user
 from tests.conftest import test_settings as make_settings
@@ -123,3 +131,107 @@ async def test_window_endpoint_returns_individual_raw_dips(bundle):
         "/api/readings/window", params={"around": around, "span": 15}
     ).json()
     assert any(row.get("movement") == 0 for row in window)
+
+
+@pytest.mark.asyncio
+async def test_pdf_today_token_and_explicit_today_are_capped_at_extraction(bundle):
+    tz = ZoneInfo("America/New_York")
+    now = datetime.now(tz)
+    today = now.date()
+    past = (now - timedelta(minutes=20)).astimezone(UTC)
+    future = (now + timedelta(minutes=25)).astimezone(UTC)
+    await _insert_series(
+        bundle["store"],
+        bundle["account"]["id"],
+        past,
+        [(0, 97, 0), (5, 88, 0), (10, 86, 0), (15, 94, 0)],
+    )
+    await _insert_series(
+        bundle["store"],
+        bundle["account"]["id"],
+        future,
+        [(0, 97, 1), (5, 84, 2), (10, 83, 2), (15, 95, 1)],
+    )
+    for params in ({"date": "today"}, {"date": today.isoformat()}):
+        response = bundle["client"].get(PDF_URL, params=params)
+        assert response.status_code == 200
+        assert response.content.startswith(b"%PDF-")
+        disposition = response.headers["content-disposition"]
+        assert f"owlet-o2-dips-{today.isoformat()}-" in disposition
+        text = response.content.decode("latin-1", errors="ignore")
+        assert today.isoformat() in text
+        assert "00:00:00" in text
+        assert "extracted at" in text
+        assert "86.0%" in text or "86%" in text
+        assert "84.0%" not in text and "83.0%" not in text
+        assert "Per-dip overlay traces" in text
+        assert "Trace window" in text
+
+
+@pytest.mark.asyncio
+async def test_pdf_per_dip_overlay_includes_zero_movement_and_window_bounds(bundle):
+    tz = ZoneInfo("America/New_York")
+    start = datetime(2026, 7, 2, 6, 0, tzinfo=UTC)
+    rows = []
+    samples = [
+        (0, 97.0, 0.0, 128.0),
+        (5, 88.0, 0.0, 140.0),
+        (10, 87.0, 0.0, 146.0),
+        (15, 94.0, 0.0, 130.0),
+        (20, 96.0, 0.0, 128.0),
+    ]
+    for offset, oxygen, movement, heart_rate in samples:
+        stamp = start + timedelta(seconds=offset)
+        rows.append(
+            OwletReading(
+                device_serial="SOCK1",
+                recorded_at=stamp,
+                heart_rate=heart_rate,
+                oxygen_saturation=oxygen,
+                movement=movement,
+                movement_bucket=movement,
+            )
+        )
+    dip = find_raw_oxygen_dips(rows, o2_warn=90)[0]
+    report = build_dip_report(rows, o2_warn=90, o2_critical=86)
+    pdf = render_oxygen_dip_pdf(report, day_iso="2026-07-02", tz=tz)
+    assert pdf.startswith(b"%PDF-")
+    text = pdf.decode("latin-1", errors="ignore")
+    assert "Per-dip overlay traces" in text
+    assert "Trace window" in text
+    assert "01:59:55" in text or "02:00:00" in text
+    assert "peak movement 0" in text
+    assert "Movement raw 0-0" in text
+    assert dip.peak_movement == 0
+    # 5s before 02:00:05 EDT start is 02:00:00; recovery 02:00:15 + 5s is 02:00:20.
+    assert "02:00:00" in text
+    assert "02:00:20" in text
+    assert PDF_INTERVAL_VALUES_CAPTION in text
+    assert "87.0" in text
+    assert "146" in text
+
+
+def test_overlay_label_indexes_cover_short_and_long_dips_including_nadir():
+    short = choose_overlay_label_indexes(6, nadir_index=2)
+    assert short == [0, 1, 2, 3, 4, 5]
+
+    long = choose_overlay_label_indexes(48, nadir_index=17)
+    assert 4 <= len(long) <= 7
+    assert long[0] == 0
+    assert long[-1] == 47
+    assert 17 in long
+    assert long == sorted(set(long))
+
+    times = [float(index * 5) for index in range(8)]
+    thinned = thin_overlay_label_indexes(
+        choose_overlay_label_indexes(8, nadir_index=2),
+        times,
+        t0=0.0,
+        t1=35.0,
+        width_mm=154.0,
+        nadir_index=2,
+    )
+    assert thinned[0] == 0
+    assert thinned[-1] == 7
+    assert 2 in thinned
+    assert 4 <= len(thinned) <= 7

@@ -84,7 +84,10 @@ NIGHT_BODY = """<div class="stars" aria-hidden="true"></div>
       <button id="nextNight" aria-label="Next night">›</button>
     </div>
     <p class="lede" id="lede"></p>
-    <a class="report-download" href="/api/reports/oxygen-dips.pdf">Download yesterday's O₂ dip PDF →</a>
+    <div class="report-downloads">
+      <a class="report-download" href="/api/reports/oxygen-dips.pdf">Download yesterday's O₂ dip PDF →</a>
+      <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today">Download today's O₂ dip PDF →</a>
+    </div>
     <div id="content"></div>"""
 
 NIGHT_SCRIPTS = """<script>

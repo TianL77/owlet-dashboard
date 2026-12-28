@@ -47,6 +47,8 @@ from app.owlet_profiles import BABY_FIELDS, effective_preferences, fetch_profile
 from app.oxygen_dip_report import pdf_filename, render_oxygen_dip_pdf
 from app.oxygen_dips import (
     DAY_CONTEXT_PADDING,
+    EXTRACTION_END_SLACK,
+    TODAY_DATE_TOKEN,
     build_dip_report,
     dips_overlapping_window,
     find_raw_oxygen_dips,
@@ -1202,14 +1204,29 @@ def create_app(
         ids = await _scope(user, account)
         prefs = await _prefs_for(user, ids)
         tz = account_timezone(prefs)
+        extracted_at = datetime.now(tz)
+        today = extracted_at.date()
         if date_value:
-            try:
-                report_day = date.fromisoformat(date_value)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail="date must be YYYY-MM-DD") from exc
+            token = date_value.strip().lower()
+            if token == TODAY_DATE_TOKEN:
+                report_day = today
+            else:
+                try:
+                    report_day = date.fromisoformat(date_value)
+                except ValueError as exc:
+                    raise HTTPException(
+                        status_code=400, detail="date must be today or YYYY-MM-DD"
+                    ) from exc
         else:
-            report_day = datetime.now(tz).date() - timedelta(days=1)
+            report_day = today - timedelta(days=1)
         day_start, day_end = local_day_bounds(report_day, tz)
+        partial_day = report_day == today
+        window_end = extracted_at.astimezone(day_end.tzinfo) if partial_day else day_end
+        query_end = (
+            window_end + EXTRACTION_END_SLACK
+            if partial_day
+            else day_end + DAY_CONTEXT_PADDING
+        )
         o2_warn, o2_critical = resolve_o2_thresholds(prefs)
         rows = await store.get_analysis_readings(
             hours=None,
@@ -1217,7 +1234,7 @@ def create_app(
             device_serial=device,
             account_ids=ids,
             start=day_start - DAY_CONTEXT_PADDING,
-            end=day_end + DAY_CONTEXT_PADDING,
+            end=query_end,
         )
         report = build_dip_report(
             rows,
@@ -1225,7 +1242,7 @@ def create_app(
             o2_critical=o2_critical,
             movement_source=movement_source_from_prefs(prefs),
             day_start=day_start,
-            day_end=day_end,
+            day_end=window_end + EXTRACTION_END_SLACK if partial_day else day_end,
         )
         baby_name = prefs.get("baby_name") if isinstance(prefs.get("baby_name"), str) else None
         pdf_bytes = render_oxygen_dip_pdf(
@@ -1233,8 +1250,16 @@ def create_app(
             day_iso=report_day.isoformat(),
             tz=tz,
             baby_name=baby_name.strip() if baby_name else None,
+            window_start=day_start,
+            window_end=window_end,
+            extracted_at=extracted_at,
+            partial_day=partial_day,
         )
-        filename = pdf_filename(report_day.isoformat())
+        filename = (
+            pdf_filename(report_day.isoformat(), extracted_at, tz)
+            if partial_day
+            else pdf_filename(report_day.isoformat())
+        )
         return Response(
             content=pdf_bytes,
             media_type="application/pdf",

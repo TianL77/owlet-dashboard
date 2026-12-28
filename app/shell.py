@@ -1444,16 +1444,108 @@ SHELL_JS = """<script>
     if (dip.status === 'interrupted_gap') return 'interrupted by missing data';
     return 'unresolved';
   }
+  var FOCUS_DIP_TRACE_PAD_MS = 5000;
+  var FOCUS_DIP_GAP_MS = 90000;
+  function focusDipTraceBounds(dip) {
+    var start = Date.parse(dip.start_at) - FOCUS_DIP_TRACE_PAD_MS;
+    var closeAt = Date.parse(dip.recovery_at || dip.last_low_at);
+    return { start: start, end: closeAt + FOCUS_DIP_TRACE_PAD_MS };
+  }
+  function focusSeriesBounds(values, floorZero) {
+    var lo = Math.min.apply(null, values);
+    var hi = Math.max.apply(null, values);
+    if (floorZero) lo = Math.min(lo, 0);
+    if (hi <= lo) hi = lo + 1;
+    var pad = Math.max(0.5, (hi - lo) * 0.08);
+    return { lo: lo - pad, hi: hi + pad, shownLo: lo, shownHi: hi };
+  }
+  function focusOverlayPolyline(points, t0, t1, lo, hi, color) {
+    if (points.length < 2) return '';
+    var xOf = function (tv) { return ((tv - t0) / Math.max(1, t1 - t0)) * 360; };
+    var yOf = function (v) { return 86 - ((v - lo) / (hi - lo)) * 78; };
+    var segs = [], run = [xOf(points[0].x).toFixed(1) + ',' + yOf(points[0].y).toFixed(1)];
+    for (var i = 1; i < points.length; i++) {
+      var coord = xOf(points[i].x).toFixed(1) + ',' + yOf(points[i].y).toFixed(1);
+      if (points[i].x - points[i - 1].x > FOCUS_DIP_GAP_MS) {
+        segs.push(run);
+        run = [coord];
+        continue;
+      }
+      run.push(coord);
+    }
+    segs.push(run);
+    return segs.filter(function (seg) { return seg.length > 1; })
+      .map(function (seg) {
+        return '<polyline points="' + seg.join(' ') + '" style="stroke:' + color + '"/>';
+      }).join('');
+  }
+  function focusDipOverlayChart(dip, rows, warn, critical) {
+    var bounds = focusDipTraceBounds(dip);
+    var windowRows = (rows || []).filter(function (row) {
+      var t = Date.parse(row.recorded_at);
+      return t >= bounds.start && t <= bounds.end && !focusOffline(row);
+    });
+    if (windowRows.length < 2) {
+      return '<p class="focus-dip-note">Not enough readings to draw this dip overlay.</p>';
+    }
+    var o2pts = [], hrpts = [], mvpts = [];
+    windowRows.forEach(function (row) {
+      var t = Date.parse(row.recorded_at);
+      if (row.oxygen_saturation > 0) o2pts.push({ x: t, y: Number(row.oxygen_saturation) });
+      if (row.heart_rate > 0) hrpts.push({ x: t, y: Number(row.heart_rate) });
+      mvpts.push({ x: t, y: focusMovementValue(row) });
+    });
+    var o2vals = o2pts.map(function (p) { return p.y; }).concat([warn, critical]);
+    var hrvals = hrpts.map(function (p) { return p.y; });
+    var mvvals = mvpts.map(function (p) { return p.y; });
+    var o2 = focusSeriesBounds(o2vals.length ? o2vals : [warn], false);
+    var hr = focusSeriesBounds(hrvals.length ? hrvals : [0, 1], false);
+    var mv = focusSeriesBounds(mvvals.length ? mvvals : [0], true);
+    var yO2 = function (v) { return 86 - ((v - o2.lo) / (o2.hi - o2.lo)) * 78; };
+    var warnLine = '';
+    if (warn >= o2.lo && warn <= o2.hi) {
+      warnLine += '<line class="threshold" x1="0" x2="360" y1="' + yO2(warn).toFixed(1) + '" y2="' + yO2(warn).toFixed(1) + '"/>';
+    }
+    if (critical >= o2.lo && critical <= o2.hi) {
+      warnLine += '<line class="threshold critical" x1="0" x2="360" y1="' + yO2(critical).toFixed(1) + '" y2="' + yO2(critical).toFixed(1) + '"/>';
+    }
+    var svg = '<svg viewBox="0 0 360 92" preserveAspectRatio="none" aria-hidden="true">'
+      + warnLine
+      + focusOverlayPolyline(mvpts, bounds.start, bounds.end, mv.lo, mv.hi, 'var(--series-move)')
+      + focusOverlayPolyline(hrpts, bounds.start, bounds.end, hr.lo, hr.hi, 'var(--series-hr)')
+      + focusOverlayPolyline(o2pts, bounds.start, bounds.end, o2.lo, o2.hi, 'var(--o2-on)')
+      + '</svg>';
+    var ticks = [0, 0.5, 1].map(function (frac) {
+      return '<span>' + focusClockSeconds(new Date(bounds.start + frac * (bounds.end - bounds.start)).toISOString()) + '</span>';
+    }).join('');
+    var moveLo = mvvals.length ? Math.min.apply(null, mvvals) : 0;
+    var moveHi = mvvals.length ? Math.max.apply(null, mvvals) : 0;
+    var moveSource = (shellPrefs() || {}).movement_source === 'bucket' ? 'bucket' : 'raw';
+    return '<div class="focus-dip-overlay">'
+      + '<div class="focus-dip-scale"><span>O₂ ' + o2.shownLo.toFixed(0) + '–' + o2.shownHi.toFixed(0) + '%</span>'
+      + '<span>HR ' + hr.shownLo.toFixed(0) + '–' + hr.shownHi.toFixed(0) + '</span></div>'
+      + svg
+      + '<div class="focus-dip-ticks">' + ticks + '</div>'
+      + '<div class="focus-dip-legend">'
+      + '<span class="o2">O₂ %</span><span class="hr">HR bpm</span>'
+      + '<span class="mv">Movement ' + moveSource + ' ' + Math.round(moveLo) + '–' + Math.round(moveHi) + '</span>'
+      + '<span class="warn">warn ' + warn + '%</span>'
+      + (critical >= o2.lo && critical <= o2.hi
+        ? '<span class="crit">crit ' + critical + '%</span>' : '')
+      + '</div></div>';
+  }
   function renderFocusDips(payload) {
     var box = byId('focusDips');
     if (!box) return;
     var dips = (payload && payload.dips) || [];
     var warn = (payload && payload.o2_warn) || window.owletO2(shellPrefs()).warn;
+    var critical = (payload && payload.o2_critical) || window.owletO2(shellPrefs()).critical;
+    var rows = (focusState && focusState.rows) || [];
     if (!dips.length) {
       box.innerHTML = '<p class="focus-dips-empty">No individual raw dips below ' + warn + '% in this window.</p>';
       return;
     }
-    var rows = dips.map(function (dip) {
+    var cards = dips.map(function (dip) {
       var recovery = focusDipStatus(dip);
       var gap = dip.gap_before_next_seconds == null ? '—' : (dip.gap_before_next_seconds + 's');
       var move = dip.peak_movement == null ? '—'
@@ -1468,9 +1560,10 @@ SHELL_JS = """<script>
         + '<span class="depth">' + Number(dip.lowest_oxygen).toFixed(1) + '%</span></header>'
         + '<p>' + dip.duration_seconds + 's under ' + warn + '% · HR ' + hr
         + ' · gap to next ' + gap + ' · movement ' + escapeHtml(move) + '</p>'
+        + focusDipOverlayChart(dip, rows, warn, critical)
         + backfill + '</article>';
     }).join('');
-    box.innerHTML = '<h3 class="focus-dips-title">Individual raw dips below ' + warn + '%</h3>' + rows;
+    box.innerHTML = '<h3 class="focus-dips-title">Individual raw dips below ' + warn + '%</h3>' + cards;
   }
   function renderFocusCharts() {
     var rows = focusState.rows;
