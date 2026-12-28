@@ -1,14 +1,23 @@
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from app.models import HISTORY_SOURCE, OwletReading
 from app.oxygen_dips import (
     DIP_TRACE_PAD_SECONDS,
     LIVE_POLL_INTERVAL_SECONDS,
+    MOVEMENT_ARTIFACT_THRESHOLD,
     MOVEMENT_AWAKE_THRESHOLD,
+    SUMMARY_MIN_DURATION_SECONDS,
     build_dip_report,
+    dip_trace_samples,
     dip_trace_window,
+    filter_dips_by_clean_duration,
     find_raw_oxygen_dips,
+    format_clock,
+    local_day_bounds,
     movement_value,
+    resolve_report_timezone,
+    timezone_label,
 )
 
 
@@ -19,6 +28,7 @@ def _reading(
     heart_rate: float | None = 120,
     movement: float | None = 0,
     movement_bucket: float | None = None,
+    sleep_state: str | None = "8",
     start: datetime | None = None,
     offline: bool = False,
     backfill: bool = False,
@@ -35,6 +45,7 @@ def _reading(
         oxygen_saturation=0 if offline else oxygen,
         movement=0 if offline else movement,
         movement_bucket=movement_bucket,
+        sleep_state=None if offline else sleep_state,
         sock_disconnected=offline,
         raw=raw,
     )
@@ -191,3 +202,105 @@ def test_unresolved_dip_at_end_of_series():
     assert dip.status == "unresolved"
     assert dip.recovery_at is None
     assert dip.duration_seconds == 10
+
+
+def test_motion_artifact_does_not_start_or_extend_a_dip():
+    rows = [
+        _reading(0, oxygen=97, movement=1),
+        _reading(5, oxygen=88, movement=MOVEMENT_ARTIFACT_THRESHOLD),
+        _reading(10, oxygen=86, movement=22),
+        _reading(15, oxygen=94, movement=1),
+    ]
+    assert find_raw_oxygen_dips(rows, o2_warn=90) == []
+
+
+def test_motion_trims_recovery_so_duration_is_not_exaggerated():
+    rows = [
+        _reading(0, oxygen=97, movement=1, sleep_state="8"),
+        _reading(5, oxygen=88, movement=2, sleep_state="8"),
+        _reading(10, oxygen=87, movement=3, sleep_state="15"),
+        _reading(15, oxygen=86, movement=18, sleep_state="1"),
+        _reading(20, oxygen=85, movement=24, sleep_state="1"),
+        _reading(25, oxygen=84, movement=4, sleep_state="1"),
+        _reading(30, oxygen=94, movement=1, sleep_state="1"),
+    ]
+    dips = find_raw_oxygen_dips(rows, o2_warn=90)
+    assert len(dips) == 2
+    trimmed = dips[0]
+    assert trimmed.status == "interrupted_motion"
+    assert trimmed.ended_at_motion is True
+    assert trimmed.recovery_at is None
+    assert trimmed.start_at == rows[1].recorded_at
+    assert trimmed.last_low_at == rows[2].recorded_at
+    assert trimmed.duration_seconds == 10
+    assert trimmed.lowest_oxygen == 87
+    later = dips[1]
+    assert later.status == "recovered"
+    assert later.start_at == rows[5].recorded_at
+    assert later.duration_seconds == LIVE_POLL_INTERVAL_SECONDS
+    assert later.sleep_state_summary == "Awake"
+
+
+def test_awake_dip_with_quiet_movement_is_kept_and_labelled():
+    rows = [
+        _reading(0, oxygen=97, movement=1, sleep_state="1"),
+        _reading(5, oxygen=88, movement=4, sleep_state="1"),
+        _reading(10, oxygen=87, movement=6, sleep_state="1"),
+        _reading(15, oxygen=94, movement=2, sleep_state="1"),
+    ]
+    dip = find_raw_oxygen_dips(rows, o2_warn=90)[0]
+    assert dip.status == "recovered"
+    assert dip.duration_seconds == 10
+    assert dip.sleep_state_summary == "Awake"
+    assert dip.ended_at_motion is False
+
+
+def test_mixed_sleep_states_are_summarised_with_seconds():
+    rows = [
+        _reading(0, oxygen=97, sleep_state="8"),
+        _reading(5, oxygen=88, sleep_state="1"),
+        _reading(10, oxygen=87, sleep_state="1"),
+        _reading(15, oxygen=86, sleep_state="8"),
+        _reading(20, oxygen=85, sleep_state="15"),
+        _reading(25, oxygen=94, sleep_state="8"),
+    ]
+    dip = find_raw_oxygen_dips(rows, o2_warn=90)[0]
+    assert dip.sleep_state_summary == "Awake 10s, Light sleep 5s, Deep sleep 5s"
+    samples = dip_trace_samples(dip, rows)
+    assert samples
+    assert all("sleep_state" in sample and "sleep_state_label" in sample for sample in samples)
+    assert {sample["sleep_state"] for sample in samples} >= {"1", "8", "15"}
+
+
+def test_johannesburg_day_bounds_and_clock_stay_on_sast():
+    tz = resolve_report_timezone("Africa/Johannesburg")
+    start, end = local_day_bounds(datetime(2026, 7, 2).date(), tz)
+    assert start == datetime(2026, 7, 1, 22, 0, tzinfo=UTC)
+    assert end == datetime(2026, 7, 2, 22, 0, tzinfo=UTC)
+    stamp = datetime(2026, 7, 1, 22, 30, tzinfo=UTC)
+    assert format_clock(stamp, tz) == "00:30:00"
+    assert "Africa/Johannesburg" in timezone_label(tz)
+    assert "UTC+02:00" in timezone_label(tz)
+    fallback = resolve_report_timezone("Not/A_Zone")
+    assert fallback == datetime.now().astimezone().tzinfo
+    assert resolve_report_timezone(None) == datetime.now().astimezone().tzinfo
+    johannesburg = ZoneInfo("Africa/Johannesburg")
+    assert timezone_label(johannesburg).startswith("Africa/Johannesburg")
+
+
+def test_summary_filter_keeps_clean_dips_at_least_45_seconds():
+    short = [
+        _reading(0, oxygen=97),
+        _reading(5, oxygen=88),
+        _reading(10, oxygen=94),
+    ]
+    long = [_reading(offset, oxygen=86) for offset in range(20, 70, 5)] + [_reading(70, oxygen=95)]
+    report = build_dip_report(short + long, o2_warn=90, min_duration_seconds=SUMMARY_MIN_DURATION_SECONDS)
+    assert report["raw_dip_count"] == 2
+    assert report["filtered_dip_count"] == 1
+    kept = filter_dips_by_clean_duration(
+        find_raw_oxygen_dips(short + long, o2_warn=90),
+        SUMMARY_MIN_DURATION_SECONDS,
+    )
+    assert len(kept) == 1
+    assert kept[0].duration_seconds >= SUMMARY_MIN_DURATION_SECONDS

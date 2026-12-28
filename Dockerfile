@@ -19,6 +19,7 @@ RUN mkdir -p /data && chown owlet:owlet /data
 
 VOLUME /data
 ENV DATABASE_PATH=/data/owlet.sqlite3
+ENV TZ=Africa/Johannesburg
 # Override to match your host share owner (Unraid appdata is usually 99:100).
 ENV PUID=1000 PGID=1000
 EXPOSE 8888

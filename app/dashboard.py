@@ -278,8 +278,14 @@ DATA_BODY = r"""
   </div>
   <main class="shell">
     <p class="legacy-note">This is the original <b>V1 data workbench</b> — dense, but every raw
-      reading lives here. Day to day, the <a href="/">Today</a>, <a href="/night">Tonight</a>,
-      and <a href="/rhythms">Rhythms</a> pages are the modern views.</p>
+      reading lives here. Day to day, the <a href="__HOME_HREF__">Today</a>, <a href="__NIGHT_HREF__">Tonight</a>,
+      and <a href="__RHYTHMS_HREF__">Rhythms</a> pages are the modern views.</p>
+    <div class="report-downloads">
+      <a class="report-download" href="/api/reports/oxygen-dips.pdf">Download yesterday's O₂ dip PDF →</a>
+      <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today">Download today's O₂ dip PDF →</a>
+      <a class="report-download" href="/api/reports/oxygen-dips.pdf?min_duration_seconds=45">Summary PDF (≥45s) · yesterday →</a>
+      <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today&amp;min_duration_seconds=45">Summary PDF (≥45s) · today →</a>
+    </div>
 
     <section class="toolbar" aria-label="Date and data controls">
       <div class="control-group filter-cluster">
@@ -3232,7 +3238,13 @@ def render_dashboard(api_base: str = "", *, share_mode: bool = False) -> str:
         share_mode=share_mode,
         share_base=api_base,
     )
+    home_href = f"{api_base}" if api_base else "/"
+    night_href = f"{api_base}/night" if api_base else "/night"
+    rhythms_href = f"{api_base}/rhythms" if api_base else "/rhythms"
     return (
         page.replace("__API_BASE__", api_base)
         .replace("__SHARE_MODE__", "true" if share_mode else "false")
+        .replace("__HOME_HREF__", home_href)
+        .replace("__NIGHT_HREF__", night_href)
+        .replace("__RHYTHMS_HREF__", rhythms_href)
     )

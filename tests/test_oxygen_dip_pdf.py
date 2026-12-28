@@ -11,12 +11,14 @@ from app.owlet_history import HistoryMinute
 from app.oxygen_dip_report import (
     PDF_BACKFILL_NOTICE,
     PDF_INTERVAL_VALUES_CAPTION,
+    PDF_SUMMARY_FILTER_NOTE,
     PDF_ZERO_DIP_MESSAGE,
+    PDF_ZERO_SUMMARY_DIP_MESSAGE,
     choose_overlay_label_indexes,
     render_oxygen_dip_pdf,
     thin_overlay_label_indexes,
 )
-from app.oxygen_dips import build_dip_report, find_raw_oxygen_dips
+from app.oxygen_dips import SUMMARY_MIN_DURATION_SECONDS, build_dip_report, find_raw_oxygen_dips
 from app.store import ReadingStore
 from tests.conftest import make_user
 from tests.conftest import test_settings as make_settings
@@ -66,7 +68,7 @@ async def test_pdf_defaults_to_previous_local_day_and_starts_with_pdf_magic(bund
         start,
         [(0, 97, 0), (5, 88, 2), (10, 86, 12), (15, 94, 1), (20, 96, 0)],
     )
-    response = bundle["client"].get(PDF_URL)
+    response = bundle["client"].get(PDF_URL, params={"tz": "America/New_York"})
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/pdf")
     assert response.content.startswith(b"%PDF-")
@@ -78,13 +80,13 @@ async def test_pdf_defaults_to_previous_local_day_and_starts_with_pdf_magic(bund
 
 @pytest.mark.asyncio
 async def test_pdf_explicit_date_and_zero_dip_day(bundle):
-    response = bundle["client"].get(PDF_URL, params={"date": "2026-07-01"})
+    response = bundle["client"].get(PDF_URL, params={"date": "2026-07-01", "tz": "America/New_York"})
     assert response.status_code == 200
     assert response.content.startswith(b"%PDF-")
     assert "owlet-o2-dips-2026-07-01.pdf" in response.headers["content-disposition"]
     text = response.content.decode("latin-1", errors="ignore")
     assert PDF_ZERO_DIP_MESSAGE in text
-    bad = bundle["client"].get(PDF_URL, params={"date": "07-01-2026"})
+    bad = bundle["client"].get(PDF_URL, params={"date": "07-01-2026", "tz": "America/New_York"})
     assert bad.status_code == 400
 
 
@@ -103,7 +105,7 @@ async def test_pdf_notes_backfilled_history(bundle):
         ],
     )
     # 06:00 UTC is 02:00 America/New_York on 2026-07-01.
-    response = bundle["client"].get(PDF_URL, params={"date": "2026-07-01"})
+    response = bundle["client"].get(PDF_URL, params={"date": "2026-07-01", "tz": "America/New_York"})
     assert response.status_code == 200
     text = response.content.decode("latin-1", errors="ignore")
     assert PDF_BACKFILL_NOTICE[:40] in text
@@ -127,6 +129,10 @@ async def test_window_endpoint_returns_individual_raw_dips(bundle):
     assert len(payload["dips"]) == 2
     assert payload["dips"][0]["duration_seconds"] == 10
     assert payload["dips"][0]["gap_before_next_seconds"] == 25
+    assert payload["movement_artifact_threshold"] == 15
+    assert payload["dips"][0]["sleep_state_summary"]
+    assert payload["dips"][0]["samples"]
+    assert all("sleep_state" in sample for sample in payload["dips"][0]["samples"])
     window = bundle["client"].get(
         "/api/readings/window", params={"around": around, "span": 15}
     ).json()
@@ -152,7 +158,10 @@ async def test_pdf_today_token_and_explicit_today_are_capped_at_extraction(bundl
         future,
         [(0, 97, 1), (5, 84, 2), (10, 83, 2), (15, 95, 1)],
     )
-    for params in ({"date": "today"}, {"date": today.isoformat()}):
+    for params in (
+        {"date": "today", "tz": "America/New_York"},
+        {"date": today.isoformat(), "tz": "America/New_York"},
+    ):
         response = bundle["client"].get(PDF_URL, params=params)
         assert response.status_code == 200
         assert response.content.startswith(b"%PDF-")
@@ -190,6 +199,7 @@ async def test_pdf_per_dip_overlay_includes_zero_movement_and_window_bounds(bund
                 oxygen_saturation=oxygen,
                 movement=movement,
                 movement_bucket=movement,
+                sleep_state="8",
             )
         )
     dip = find_raw_oxygen_dips(rows, o2_warn=90)[0]
@@ -209,6 +219,8 @@ async def test_pdf_per_dip_overlay_includes_zero_movement_and_window_bounds(bund
     assert PDF_INTERVAL_VALUES_CAPTION in text
     assert "87.0" in text
     assert "146" in text
+    assert "Sleep state" in text
+    assert "Light sleep" in text
 
 
 def test_overlay_label_indexes_cover_short_and_long_dips_including_nadir():
@@ -235,3 +247,70 @@ def test_overlay_label_indexes_cover_short_and_long_dips_including_nadir():
     assert thinned[-1] == 7
     assert 2 in thinned
     assert 4 <= len(thinned) <= 7
+
+
+@pytest.mark.asyncio
+async def test_pdf_johannesburg_timezone_keeps_sast_midnight_and_clocks(bundle):
+    # 22:30 UTC on 1 July is 00:30 SAST on 2 July.
+    start = datetime(2026, 7, 1, 22, 30, tzinfo=UTC)
+    await _insert_series(
+        bundle["store"],
+        bundle["account"]["id"],
+        start,
+        [(0, 97, 0), (5, 88, 1), (10, 86, 2), (15, 94, 0)],
+    )
+    response = bundle["client"].get(
+        PDF_URL, params={"date": "2026-07-02", "tz": "Africa/Johannesburg"}
+    )
+    assert response.status_code == 200
+    assert "owlet-o2-dips-2026-07-02.pdf" in response.headers["content-disposition"]
+    text = response.content.decode("latin-1", errors="ignore")
+    assert "Africa/Johannesburg" in text
+    assert "UTC+02:00" in text
+    assert "00:30:05" in text or "00:30:00" in text
+    previous = bundle["client"].get(
+        PDF_URL, params={"date": "2026-07-01", "tz": "Africa/Johannesburg"}
+    )
+    previous_text = previous.content.decode("latin-1", errors="ignore")
+    assert PDF_ZERO_DIP_MESSAGE in previous_text
+
+
+@pytest.mark.asyncio
+async def test_summary_pdf_keeps_only_clean_dips_of_at_least_45_seconds(bundle):
+    start = datetime(2026, 7, 2, 6, 0, tzinfo=UTC)
+    short = [(0, 97, 0), (5, 88, 1), (10, 87, 1), (15, 94, 0)]
+    long = [(offset, 86, 1) for offset in range(40, 90, 5)] + [(90, 95, 0)]
+    await _insert_series(bundle["store"], bundle["account"]["id"], start, short + long)
+    full = bundle["client"].get(
+        PDF_URL, params={"date": "2026-07-02", "tz": "America/New_York"}
+    )
+    summary = bundle["client"].get(
+        PDF_URL,
+        params={
+            "date": "2026-07-02",
+            "tz": "America/New_York",
+            "min_duration_seconds": SUMMARY_MIN_DURATION_SECONDS,
+        },
+    )
+    assert full.status_code == 200
+    assert summary.status_code == 200
+    assert "owlet-oxygen-dips-summary-45s-2026-07-02.pdf" in summary.headers["content-disposition"]
+    full_text = full.content.decode("latin-1", errors="ignore")
+    summary_text = summary.content.decode("latin-1", errors="ignore")
+    assert "Individual raw dips: 2" in full_text
+    # fpdf escapes parentheses in PDF string literals.
+    assert "Oxygen Dip Summary Report" in summary_text
+    assert "45s" in summary_text
+    assert PDF_SUMMARY_FILTER_NOTE in summary_text
+    assert "Raw dips: 2" in summary_text
+    assert "Dips >= 45s: 1" in summary_text
+    empty = bundle["client"].get(
+        PDF_URL,
+        params={
+            "date": "2026-07-03",
+            "tz": "America/New_York",
+            "min_duration_seconds": SUMMARY_MIN_DURATION_SECONDS,
+        },
+    )
+    empty_text = empty.content.decode("latin-1", errors="ignore")
+    assert PDF_ZERO_SUMMARY_DIP_MESSAGE in empty_text

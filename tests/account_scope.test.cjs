@@ -5,9 +5,22 @@ const vm = require('node:vm');
 const source = fs.readFileSync('app/shell.py', 'utf8');
 const functions = source.slice(source.indexOf('  var viewAccountId'), source.indexOf('  var historyGloballyEnabled'));
 test('selected account scopes reads, event writes, preferences and navigation', async () => {
-  const calls = [], saved = {}, links = [{href: '/night', getAttribute() {return this.href;}}];
+  const calls = [], saved = {}, links = [{
+    href: '/night',
+    getAttribute() { return this.href; },
+    setAttribute(name, value) { if (name === 'href') this.href = value; },
+  }];
   const accounts = [{id:1, dashboard_preferences:{baby_name:'First'}}, {id:2, dashboard_preferences:{baby_name:'Second',baby_pronouns:'they'}}];
-  const context = vm.createContext({URL, URLSearchParams, window:{location:{search:'?account=2',origin:'http://local'}}, document:{querySelectorAll:()=>links}, sessionStorage:{getItem:()=>'',setItem:(k,v)=>saved[k]=v}, fetch:async (url,options)=>{calls.push({url,options});return {json:async()=>({accounts})};}});
+  const context = vm.createContext({
+    URL, URLSearchParams,
+    APP_PAGE_PATHS: ['/', '/night', '/rhythms', '/data'],
+    shareHref: (href) => href,
+    appPathname: (pathname) => pathname,
+    window:{location:{search:'?account=2',origin:'http://local'}},
+    document:{querySelectorAll:()=>links},
+    sessionStorage:{getItem:()=>'',setItem:(k,v)=>saved[k]=v},
+    fetch:async (url,options)=>{calls.push({url,options});return {json:async()=>({accounts})};},
+  });
   vm.runInContext(functions,context);
   await context.window.owletFetch('/api/readings?hours=6');
   await context.window.owletFetch('/api/events',{method:'POST',body:JSON.stringify({kind:'Feeding'})});

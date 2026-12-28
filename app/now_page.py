@@ -1451,12 +1451,14 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
           <span>${fmtClock(d.start)}</span>
           <span class="mut">${underText(d)}</span>
           <b style="color:${d.min < O2.critical ? 'var(--bad)' : 'var(--warn)'}">low ${Math.round(d.min)}%</b>
-          <a href="/data?focus=${encodeURIComponent(new Date(d.minAt.getTime() + 150000).toISOString())}&span=45&label=${encodeURIComponent('Dip to ' + Math.round(d.min) + '%')}">inspect →</a>
+          <a href="${window.owletShareHref ? window.owletShareHref('/data?focus=' + encodeURIComponent(new Date(d.minAt.getTime() + 150000).toISOString()) + '&span=45&label=' + encodeURIComponent('Dip to ' + Math.round(d.min) + '%')) : '/data?focus=' + encodeURIComponent(new Date(d.minAt.getTime() + 150000).toISOString()) + '&span=45&label=' + encodeURIComponent('Dip to ' + Math.round(d.min) + '%')}">inspect →</a>
         </div>`).join('');
       openSheet('O₂ dips today', rows +
         `<p class="note">"Under" is the actual time below ${O2.warn}% — a momentary blip counts its seconds, not its whole 5-minute bucket. "Inspect" opens the raw data at that moment, including each individual dip to the second.</p>
          <p class="note"><a class="report-download" href="/api/reports/oxygen-dips.pdf">Download yesterday's O₂ dip PDF</a>
-         · <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today">Download today's O₂ dip PDF</a></p>`);
+         · <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today">Download today's O₂ dip PDF</a>
+         · <a class="report-download" href="/api/reports/oxygen-dips.pdf?min_duration_seconds=45">Summary PDF (≥45s) · yesterday</a>
+         · <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today&amp;min_duration_seconds=45">Summary PDF (≥45s) · today</a></p>`);
     }
 
     // ---- supplemental O2 sheet: on/off with a flow setting --------------------
@@ -1669,7 +1671,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         </div>
         <div class="ms-axis"><span>${fmtClock(new Date(t0))}</span><span>${msState.center == null ? 'now' : fmtClock(new Date(t1))}</span></div>
         ${stats}${dips}
-        <a class="ms-link" data-workbench href="/data?focus=${encodeURIComponent(focusIso)}&span=${Math.round(msState.spanMs / 60000)}">Open in the Data workbench →</a>`);
+        <a class="ms-link" data-workbench href="${(window.owletShareHref || (href => href))('/data?focus=' + encodeURIComponent(focusIso) + '&span=' + Math.round(msState.spanMs / 60000))}">Open in the Data workbench →</a>`);
 
       el('msSeg').addEventListener('click', event => {
         const span = event.target.dataset && event.target.dataset.span;
@@ -1777,7 +1779,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         <div class="ms-axis"><span>${fmtClock(new Date(t0))}</span><span>now</span></div>
         ${stats}
         ${sessionRows ? '<h3 class="section-title" style="margin-top:16px">Sleep sessions</h3>' + sessionRows : ''}
-        <a class="ms-link" href="/night">Tonight's full report →</a>`);
+        <a class="ms-link" href="${(window.owletShareHref || (href => href))('/night')}">Tonight's full report →</a>`);
       el('msSeg').addEventListener('click', event => {
         const hours = event.target.dataset && event.target.dataset.hours;
         if (!hours) return;
@@ -1966,14 +1968,16 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         </div>
         ${prepCardMarkup()}
         <div class="doors">
-          <a class="door card" href="/night"><b>Last night's report →</b>
+          <a class="door card" href="${(window.owletShareHref || (href => href))('/night')}"><b>Last night's report →</b>
             <span>Sleep story, wake-ups, and every oxygen event, in plain language.</span></a>
-          <a class="door card" href="/data"><b>The raw data →</b>
+          <a class="door card" href="${(window.owletShareHref || (href => href))('/data')}"><b>The raw data →</b>
             <span>Full charts, tables, exports — every reading behind these numbers.</span></a>
         </div>
         <div class="report-downloads">
           <a class="report-download" href="/api/reports/oxygen-dips.pdf">Download yesterday's O₂ dip PDF →</a>
           <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today">Download today's O₂ dip PDF →</a>
+          <a class="report-download" href="/api/reports/oxygen-dips.pdf?min_duration_seconds=45">Summary PDF (≥45s) · yesterday →</a>
+          <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today&amp;min_duration_seconds=45">Summary PDF (≥45s) · today →</a>
         </div>`;
       el('chipSleep').addEventListener('click', openSleepSheet);
       el('chipTemp').addEventListener('click', () => openMetricSheet('temp'));

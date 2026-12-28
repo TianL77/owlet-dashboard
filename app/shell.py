@@ -76,24 +76,61 @@ SHELL_JS = """<script>
     };
   }
   function shareHref(href) {
-    if (!SHARE_BASE || !href || href.charAt(0) !== '/') return href;
-    if (href.indexOf(SHARE_BASE) === 0) return href;
-    if (href === '/' || href.indexOf('/?') === 0) {
-      return SHARE_BASE + (href === '/' ? '' : href.slice(1));
+    if (!href) return href;
+    var pathAndQuery = href;
+    if (href.charAt(0) !== '/') {
+      try {
+        var absolute = new URL(href, window.location.origin);
+        if (absolute.origin !== window.location.origin) return href;
+        pathAndQuery = absolute.pathname + absolute.search + absolute.hash;
+      } catch (error) {
+        return href;
+      }
     }
-    if (href.indexOf('/night') === 0 || href.indexOf('/rhythms') === 0
-        || href.indexOf('/data') === 0 || href.indexOf('/api/') === 0) {
-      return SHARE_BASE + href;
+    if (!SHARE_BASE) return pathAndQuery;
+    if (pathAndQuery.indexOf(SHARE_BASE) === 0) return pathAndQuery;
+    if (pathAndQuery === '/' || pathAndQuery.indexOf('/?') === 0) {
+      return SHARE_BASE + (pathAndQuery === '/' ? '' : pathAndQuery.slice(1));
     }
-    return href;
+    if (pathAndQuery.indexOf('/night') === 0 || pathAndQuery.indexOf('/rhythms') === 0
+        || pathAndQuery.indexOf('/data') === 0 || pathAndQuery.indexOf('/api/') === 0) {
+      return SHARE_BASE + pathAndQuery;
+    }
+    return pathAndQuery;
+  }
+  function browserTimeZone() {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    } catch (error) {
+      return '';
+    }
+  }
+  function stampReportLink(link) {
+    if (!link || !link.getAttribute) return;
+    var href = link.getAttribute('href');
+    if (!href) return;
+    try {
+      var url = new URL(shareHref(href), window.location.origin);
+      var tz = browserTimeZone();
+      if (tz) url.searchParams.set('tz', tz);
+      link.setAttribute('href', url.pathname + url.search);
+    } catch (error) { /* keep the original href */ }
+  }
+  function stampReportLinks(root) {
+    if (!root || !root.querySelectorAll) return;
+    if (root.matches && root.matches('a.report-download')) stampReportLink(root);
+    root.querySelectorAll('a.report-download').forEach(stampReportLink);
   }
   function rewriteShareLinks(root) {
-    if (!SHARE_BASE || !root || !root.querySelectorAll) return;
-    root.querySelectorAll('a[href]').forEach(function (link) {
-      var href = link.getAttribute('href');
-      var next = shareHref(href);
-      if (next !== href) link.setAttribute('href', next);
-    });
+    if (!root || !root.querySelectorAll) return;
+    if (SHARE_BASE) {
+      root.querySelectorAll('a[href]').forEach(function (link) {
+        var href = link.getAttribute('href');
+        var next = shareHref(href);
+        if (next !== href) link.setAttribute('href', next);
+      });
+    }
+    stampReportLinks(root);
   }
   function appPathname(pathname) {
     if (SHARE_BASE && pathname.indexOf(SHARE_BASE) === 0) {
@@ -431,11 +468,13 @@ SHELL_JS = """<script>
     if (viewAccountId) {
       sessionStorage.setItem('owletViewAccount', viewAccountId);
       document.querySelectorAll('a[href]').forEach(function(link) {
-        var url = new URL(link.getAttribute('href'), window.location.origin);
-        var pagePath = url.pathname;
-        var shareBase = window.OWLET_SHARE_BASE || '';
-        if (shareBase && pagePath.indexOf(shareBase) === 0) pagePath = pagePath.slice(shareBase.length) || '/';
-        if (url.origin === window.location.origin && ['/', '/night', '/rhythms', '/data'].indexOf(pagePath) >= 0) { url.searchParams.set('account', viewAccountId); link.href = url.pathname + url.search; }
+        var href = shareHref(link.getAttribute('href'));
+        var url = new URL(href, window.location.origin);
+        var pagePath = appPathname(url.pathname);
+        if (url.origin === window.location.origin && APP_PAGE_PATHS.indexOf(pagePath) >= 0) {
+          url.searchParams.set('account', viewAccountId);
+          link.setAttribute('href', url.pathname + url.search);
+        }
       });
     }
     return accounts;
@@ -1209,8 +1248,8 @@ SHELL_JS = """<script>
     return label;
   }
   function focusLink(notification) {
-    return '/data?focus=' + encodeURIComponent(notification.recorded_at) + '&span=30'
-      + '&label=' + encodeURIComponent(notification.title || 'Event');
+    return shareHref('/data?focus=' + encodeURIComponent(notification.recorded_at) + '&span=30'
+      + '&label=' + encodeURIComponent(notification.title || 'Event'));
   }
   function paintBell() {
     var badge = byId('shellBellCount');
@@ -1497,14 +1536,40 @@ SHELL_JS = """<script>
     if (dip.status === 'recovered') return focusClockSeconds(dip.recovery_at);
     if (dip.status === 'interrupted_offline') return 'interrupted by offline gap';
     if (dip.status === 'interrupted_gap') return 'interrupted by missing data';
+    if (dip.status === 'interrupted_motion' || dip.ended_at_motion) return 'ended at motion';
     return 'unresolved';
   }
   var FOCUS_DIP_TRACE_PAD_MS = 5000;
   var FOCUS_DIP_GAP_MS = 90000;
+  var FOCUS_DIP_MIN_DURATION_SECONDS = 45;
+  var FOCUS_MOVEMENT_ARTIFACT_THRESHOLD = 15;
+  var FOCUS_SLEEP_BANDS = {
+    '15': { cls: 'deep', label: 'Deep sleep', fill: 'var(--sleep-deep)' },
+    '8': { cls: 'light', label: 'Light sleep', fill: 'var(--sleep-light)' },
+    '1': { cls: 'awake', label: 'Awake', fill: 'var(--awake)' },
+    '0': { cls: 'inactive', label: 'Inactive', fill: 'var(--nodata)' }
+  };
   function focusDipTraceBounds(dip) {
     var start = Date.parse(dip.start_at) - FOCUS_DIP_TRACE_PAD_MS;
-    var closeAt = Date.parse(dip.recovery_at || dip.last_low_at);
+    var closeAt = Date.parse(dip.recovery_at || dip.motion_at || dip.last_low_at);
     return { start: start, end: closeAt + FOCUS_DIP_TRACE_PAD_MS };
+  }
+  function focusSleepStateKey(row) {
+    return String(row && row.sleep_state != null ? row.sleep_state : '');
+  }
+  function focusSleepBandsSvg(windowRows, t0, t1) {
+    if (!windowRows.length) return '';
+    var span = Math.max(1, t1 - t0);
+    return windowRows.map(function (row, index) {
+      var band = FOCUS_SLEEP_BANDS[focusSleepStateKey(row)];
+      if (!band) return '';
+      var start = Date.parse(row.recorded_at);
+      var end = index + 1 < windowRows.length ? Date.parse(windowRows[index + 1].recorded_at) : t1;
+      var x = ((start - t0) / span) * 360;
+      var width = Math.max(1, ((end - start) / span) * 360);
+      return '<rect class="sleep-band ' + band.cls + '" x="' + x.toFixed(1) + '" y="0" width="'
+        + width.toFixed(1) + '" height="92" fill="' + band.fill + '" opacity="0.22"/>';
+    }).join('');
   }
   function focusSeriesBounds(values, floorZero) {
     var lo = Math.min.apply(null, values);
@@ -1564,8 +1629,16 @@ SHELL_JS = """<script>
     if (critical >= o2.lo && critical <= o2.hi) {
       warnLine += '<line class="threshold critical" x1="0" x2="360" y1="' + yO2(critical).toFixed(1) + '" y2="' + yO2(critical).toFixed(1) + '"/>';
     }
+    var motionLine = '';
+    if (FOCUS_MOVEMENT_ARTIFACT_THRESHOLD >= mv.lo && FOCUS_MOVEMENT_ARTIFACT_THRESHOLD <= mv.hi) {
+      var motionY = 86 - ((FOCUS_MOVEMENT_ARTIFACT_THRESHOLD - mv.lo) / (mv.hi - mv.lo)) * 78;
+      motionLine = '<line class="motion-threshold" x1="0" x2="360" y1="' + motionY.toFixed(1)
+        + '" y2="' + motionY.toFixed(1) + '"/>';
+    }
     var svg = '<svg viewBox="0 0 360 92" preserveAspectRatio="none" aria-hidden="true">'
+      + focusSleepBandsSvg(windowRows, bounds.start, bounds.end)
       + warnLine
+      + motionLine
       + focusOverlayPolyline(mvpts, bounds.start, bounds.end, mv.lo, mv.hi, 'var(--series-move)')
       + focusOverlayPolyline(hrpts, bounds.start, bounds.end, hr.lo, hr.hi, 'var(--series-hr)')
       + focusOverlayPolyline(o2pts, bounds.start, bounds.end, o2.lo, o2.hi, 'var(--o2-on)')
@@ -1587,17 +1660,37 @@ SHELL_JS = """<script>
       + '<span class="warn">warn ' + warn + '%</span>'
       + (critical >= o2.lo && critical <= o2.hi
         ? '<span class="crit">crit ' + critical + '%</span>' : '')
+      + '<span class="mv">motion ' + FOCUS_MOVEMENT_ARTIFACT_THRESHOLD + '</span>'
+      + '</div>'
+      + '<div class="focus-dip-sleep-legend">'
+      + '<span class="deep">Deep sleep</span><span class="light">Light sleep</span>'
+      + '<span class="awake">Awake</span><span class="inactive">Inactive</span>'
       + '</div></div>';
   }
   function renderFocusDips(payload) {
     var box = byId('focusDips');
     if (!box) return;
-    var dips = (payload && payload.dips) || [];
+    var allDips = (payload && payload.dips) || [];
     var warn = (payload && payload.o2_warn) || window.owletO2(shellPrefs()).warn;
     var critical = (payload && payload.o2_critical) || window.owletO2(shellPrefs()).critical;
     var rows = (focusState && focusState.rows) || [];
-    if (!dips.length) {
+    var minDuration = focusState && focusState.minDurationSeconds ? focusState.minDurationSeconds : 0;
+    var dips = minDuration
+      ? allDips.filter(function (dip) { return Number(dip.duration_seconds) >= minDuration; })
+      : allDips;
+    var filterBar = '<div class="focus-dip-filter">'
+      + '<button type="button" data-min-duration="0"' + (minDuration ? '' : ' class="active"') + '>All dips</button>'
+      + '<button type="button" data-min-duration="' + FOCUS_DIP_MIN_DURATION_SECONDS + '"'
+      + (minDuration ? ' class="active"' : '') + '>Clean duration ≥ ' + FOCUS_DIP_MIN_DURATION_SECONDS + 's</button>'
+      + '</div>';
+    if (!allDips.length) {
       box.innerHTML = '<p class="focus-dips-empty">No individual raw dips below ' + warn + '% in this window.</p>';
+      return;
+    }
+    if (!dips.length) {
+      box.innerHTML = '<h3 class="focus-dips-title">Individual raw dips below ' + warn + '%</h3>'
+        + filterBar
+        + '<p class="focus-dips-empty">No dips ≥ ' + minDuration + 's in this window.</p>';
       return;
     }
     var cards = dips.map(function (dip) {
@@ -1605,20 +1698,28 @@ SHELL_JS = """<script>
       var gap = dip.gap_before_next_seconds == null ? '—' : (dip.gap_before_next_seconds + 's');
       var move = dip.peak_movement == null ? '—'
         : ('peak ' + Math.round(dip.peak_movement) + (dip.movement_elevated ? ' · elevated' : ' · quiet'));
+      if (dip.ended_at_motion) move += ' · motion-trimmed';
       var hr = dip.heart_rate_at_lowest == null ? '—' : (Math.round(dip.heart_rate_at_lowest) + ' bpm');
+      var sleep = dip.sleep_state_summary || 'Unknown';
       var backfill = dip.from_backfill
         ? '<div class="focus-dip-note">Imported Owlet history (10-minute averages) — per-second timing is not available.</div>'
+        : '';
+      var motionNote = dip.ended_at_motion
+        ? '<div class="focus-dip-note">Ended at motion — clean duration uses only still readings with movement below '
+          + FOCUS_MOVEMENT_ARTIFACT_THRESHOLD + '.</div>'
         : '';
       return '<article class="focus-dip card">'
         + '<header><b>' + focusClockSeconds(dip.start_at) + '</b>'
         + '<span>recovered ' + escapeHtml(recovery) + '</span>'
         + '<span class="depth">' + Number(dip.lowest_oxygen).toFixed(1) + '%</span></header>'
         + '<p>' + dip.duration_seconds + 's under ' + warn + '% · HR ' + hr
-        + ' · gap to next ' + gap + ' · movement ' + escapeHtml(move) + '</p>'
+        + ' · gap to next ' + gap + ' · movement ' + escapeHtml(move)
+        + ' · ' + escapeHtml(sleep) + '</p>'
         + focusDipOverlayChart(dip, rows, warn, critical)
-        + backfill + '</article>';
+        + motionNote + backfill + '</article>';
     }).join('');
-    box.innerHTML = '<h3 class="focus-dips-title">Individual raw dips below ' + warn + '%</h3>' + cards;
+    box.innerHTML = '<h3 class="focus-dips-title">Individual raw dips below ' + warn + '%</h3>'
+      + filterBar + cards;
   }
   function renderFocusCharts() {
     var rows = focusState.rows;
@@ -1684,7 +1785,10 @@ SHELL_JS = """<script>
       : 'Around ' + whenText;
     byId('focusReadout').textContent = 'touch the chart to read a moment';
     var iso = when.toISOString();
-    byId('focusDataLink').href = '/data?focus=' + encodeURIComponent(iso) + '&span=' + focusState.span;
+    byId('focusDataLink').setAttribute(
+      'href',
+      shareHref('/data?focus=' + encodeURIComponent(iso) + '&span=' + focusState.span)
+    );
     byId('focusCharts').innerHTML = '<div class="focus-empty">Loading…</div>';
     if (byId('focusDips')) byId('focusDips').innerHTML = '';
     var requested = focusState;
@@ -1697,15 +1801,19 @@ SHELL_JS = """<script>
       .then(function (pair) {
         if (focusState !== requested) return;   // closed or changed meanwhile
         focusState.rows = pair[0] || [];
+        focusState.dipPayload = pair[1] || { dips: [] };
         renderFocusCharts();
-        renderFocusDips(pair[1] || { dips: [] });
+        renderFocusDips(focusState.dipPayload);
       })
       .catch(function () {
         if (focusState === requested) byId('focusCharts').innerHTML = '<div class="focus-empty">Could not load this window.</div>';
       });
   }
   function openFocus(centerMs, spanMin, label) {
-    focusState = { center: centerMs, span: spanMin, label: label || '', rows: [] };
+    focusState = {
+      center: centerMs, span: spanMin, label: label || '', rows: [],
+      minDurationSeconds: 0, dipPayload: null
+    };
     byId('focusBackdrop').hidden = false;
     renderFocus();
   }
@@ -1723,6 +1831,12 @@ SHELL_JS = """<script>
       focusState.span = Number(span);
       renderFocus();
     });
+    byId('focusDips').addEventListener('click', function (event) {
+      var button = event.target.closest && event.target.closest('button[data-min-duration]');
+      if (!button || !focusState) return;
+      focusState.minDurationSeconds = Number(button.dataset.minDuration) || 0;
+      renderFocusDips(focusState.dipPayload || { dips: [] });
+    });
     byId('focusCharts').addEventListener('pointermove', focusScrub);
     byId('focusCharts').addEventListener('pointerdown', focusScrub);
     // Any focus deep-link anywhere in the app opens the modal instead of the
@@ -1730,10 +1844,10 @@ SHELL_JS = """<script>
     document.addEventListener('click', function (event) {
       if (event.defaultPrevented || event.button !== 0
         || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-      var focusPrefix = (window.OWLET_SHARE_BASE || '') + '/data?focus=';
-      var anchor = event.target.closest && event.target.closest('a[href^="' + focusPrefix + '"]');
+      var anchor = event.target.closest && event.target.closest('a[href]');
       if (!anchor || anchor.closest('#focusBackdrop') || anchor.hasAttribute('data-workbench')) return;
       var url = new URL(anchor.getAttribute('href'), window.location.origin);
+      if (appPathname(url.pathname) !== '/data' || !url.searchParams.has('focus')) return;
       var center = Date.parse(url.searchParams.get('focus'));
       if (!Number.isFinite(center)) return;
       event.preventDefault();
@@ -1967,25 +2081,25 @@ SHELL_JS = """<script>
   }, 2500);
   var dot = document.getElementById('shellDot');
   if (dot) dot.addEventListener('click', function () { window.location.reload(); });
+  rewriteShareLinks(document);
+  if (document.documentElement) {
+    new MutationObserver(function (records) {
+      records.forEach(function (record) {
+        record.addedNodes.forEach(function (node) {
+          if (!node || node.nodeType !== 1) return;
+          if (SHARE_BASE && node.matches && node.matches('a[href]')) {
+            var href = node.getAttribute('href');
+            var next = shareHref(href);
+            if (next !== href) node.setAttribute('href', next);
+          }
+          rewriteShareLinks(node);
+        });
+      });
+    }).observe(document.documentElement, { childList: true, subtree: true });
+  }
   if (window.OWLET_SHARE_MODE) {
     var bellMeta = document.getElementById('bellMeta');
     if (bellMeta) bellMeta.textContent = 'newest first · read-only';
-    rewriteShareLinks(document);
-    if (document.documentElement) {
-      new MutationObserver(function (records) {
-        records.forEach(function (record) {
-          record.addedNodes.forEach(function (node) {
-            if (!node || node.nodeType !== 1) return;
-            if (node.matches && node.matches('a[href]')) {
-              var href = node.getAttribute('href');
-              var next = shareHref(href);
-              if (next !== href) node.setAttribute('href', next);
-            }
-            rewriteShareLinks(node);
-          });
-        });
-      }).observe(document.documentElement, { childList: true, subtree: true });
-    }
     ['openSettings', 'addAccount', 'installApp', 'logoutOwlet', 'switchServer',
      'o2AddMenuToggle', 'o2ToggleBtn'].forEach(function (id) {
       var node = document.getElementById(id);

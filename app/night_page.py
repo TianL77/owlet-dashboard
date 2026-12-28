@@ -87,6 +87,8 @@ NIGHT_BODY = """<div class="stars" aria-hidden="true"></div>
     <div class="report-downloads">
       <a class="report-download" href="/api/reports/oxygen-dips.pdf">Download yesterday's O₂ dip PDF →</a>
       <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today">Download today's O₂ dip PDF →</a>
+      <a class="report-download" href="/api/reports/oxygen-dips.pdf?min_duration_seconds=45">Summary PDF (≥45s) · yesterday →</a>
+      <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today&amp;min_duration_seconds=45">Summary PDF (≥45s) · today →</a>
     </div>
     <div id="content"></div>"""
 
@@ -270,7 +272,7 @@ NIGHT_SCRIPTS = """<script>
       const nightFocus = encodeURIComponent(window.start.toISOString());
       const nightSpan = Math.round((window.end - window.start) / 60000);
       return `<div class="timeline-card card"><h2 class="section-title">The night, minute by minute
-        <a href="/data?focus=${nightFocus}&span=${nightSpan}" data-workbench style="float:right;color:var(--accent);text-decoration:none;text-transform:none;letter-spacing:0">raw trace →</a></h2>
+        <a href="${(window.owletShareHref || (href => href))('/data?focus=' + nightFocus + '&span=' + nightSpan)}" data-workbench style="float:right;color:var(--accent);text-decoration:none;text-transform:none;letter-spacing:0">raw trace →</a></h2>
         <div class="timeline">${spans}</div>
         <div class="tl-axis">${axis.join('')}</div>
         <div class="legend">
@@ -312,7 +314,8 @@ NIGHT_SCRIPTS = """<script>
         // center on the run's lowest bucket — the focus modal marks this moment
         const focus = new Date(dip.minAt.getTime() + BUCKET_SEC * 500).toISOString();
         const label = encodeURIComponent(`Dip to ${Math.round(dip.min)}%`);
-        return `<a class="event card" href="/data?focus=${encodeURIComponent(focus)}&span=45&label=${label}"
+        const inspectHref = (window.owletShareHref || (href => href))(`/data?focus=${encodeURIComponent(focus)}&span=45&label=${label}`);
+        return `<a class="event card" href="${inspectHref}"
           title="Open the raw trace around this dip" style="text-decoration:none;color:inherit">
         <time>${fmtClock(dip.start)}</time>
         <span>${dipDepthText(dip)}</span>

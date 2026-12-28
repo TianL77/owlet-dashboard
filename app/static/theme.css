@@ -402,6 +402,20 @@ body.themed * { box-sizing: border-box; }
 .focus-dip-overlay .threshold { stroke: var(--warn); opacity: .55; stroke-width: 1;
   stroke-dasharray: 3 4; vector-effect: non-scaling-stroke; }
 .focus-dip-overlay .threshold.critical { stroke: var(--bad); }
+.focus-dip-overlay .motion-threshold { stroke: var(--series-move); opacity: .55; stroke-width: 1;
+  stroke-dasharray: 2 4; vector-effect: non-scaling-stroke; }
+.focus-dip-sleep-legend { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-top: 4px;
+  color: var(--faint); font-size: 10.5px; }
+.focus-dip-sleep-legend span::before { content: ''; display: inline-block; width: 9px; height: 9px;
+  border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.focus-dip-sleep-legend .deep::before { background: color-mix(in srgb, var(--sleep-deep) 55%, transparent); }
+.focus-dip-sleep-legend .light::before { background: color-mix(in srgb, var(--sleep-light) 55%, transparent); }
+.focus-dip-sleep-legend .awake::before { background: color-mix(in srgb, var(--awake) 55%, transparent); }
+.focus-dip-sleep-legend .inactive::before { background: var(--nodata); border: 1px solid var(--surface-line); }
+.focus-dip-filter { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; }
+.focus-dip-filter button { all: unset; cursor: pointer; font-size: 12px; font-weight: 600;
+  color: var(--dim); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--surface-line); }
+.focus-dip-filter button.active { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
 .focus-dip-scale, .focus-dip-ticks, .focus-dip-legend { display: flex; justify-content: space-between;
   gap: 8px; color: var(--faint); font-size: 10.5px; font-variant-numeric: tabular-nums; }
 .focus-dip-scale { margin-bottom: 3px; }
