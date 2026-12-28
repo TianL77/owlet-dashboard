@@ -10,8 +10,11 @@ from app.models import HISTORY_SOURCE, OwletReading, normalize_reading
 from app.owlet_history import HistoryMinute
 from app.oxygen_dip_report import (
     PDF_BACKFILL_NOTICE,
+    PDF_INTERVAL_VALUES_CAPTION,
     PDF_ZERO_DIP_MESSAGE,
+    choose_overlay_label_indexes,
     render_oxygen_dip_pdf,
+    thin_overlay_label_indexes,
 )
 from app.oxygen_dips import build_dip_report, find_raw_oxygen_dips
 from app.store import ReadingStore
@@ -203,3 +206,32 @@ async def test_pdf_per_dip_overlay_includes_zero_movement_and_window_bounds(bund
     # 5s before 02:00:05 EDT start is 02:00:00; recovery 02:00:15 + 5s is 02:00:20.
     assert "02:00:00" in text
     assert "02:00:20" in text
+    assert PDF_INTERVAL_VALUES_CAPTION in text
+    assert "87.0" in text
+    assert "146" in text
+
+
+def test_overlay_label_indexes_cover_short_and_long_dips_including_nadir():
+    short = choose_overlay_label_indexes(6, nadir_index=2)
+    assert short == [0, 1, 2, 3, 4, 5]
+
+    long = choose_overlay_label_indexes(48, nadir_index=17)
+    assert 4 <= len(long) <= 7
+    assert long[0] == 0
+    assert long[-1] == 47
+    assert 17 in long
+    assert long == sorted(set(long))
+
+    times = [float(index * 5) for index in range(8)]
+    thinned = thin_overlay_label_indexes(
+        choose_overlay_label_indexes(8, nadir_index=2),
+        times,
+        t0=0.0,
+        t1=35.0,
+        width_mm=154.0,
+        nadir_index=2,
+    )
+    assert thinned[0] == 0
+    assert thinned[-1] == 7
+    assert 2 in thinned
+    assert 4 <= len(thinned) <= 7

@@ -32,9 +32,23 @@ PDF_MARGIN_MM = 12
 PDF_TRACE_HEIGHT_MM = 22
 PDF_TRACE_WIDTH_MM = 186
 PDF_TRACE_PAD_SECONDS = 60
-PDF_DIP_CHART_HEIGHT_MM = 38
-PDF_DIP_BLOCK_HEIGHT_MM = 62
+PDF_DIP_CHART_HEIGHT_MM = 36
+PDF_DIP_BLOCK_HEIGHT_MM = 86
 PDF_PAGE_BOTTOM_MM = 278
+PDF_AXIS_LEFT_GUTTER_MM = 14
+PDF_AXIS_RIGHT_GUTTER_MM = 18
+PDF_INTERVAL_LABEL_MIN_COUNT = 4
+PDF_INTERVAL_LABEL_MAX_COUNT = 7
+PDF_VALUE_STRIP_ROW_MM = 3.5
+PDF_VALUE_STRIP_LABEL_WIDTH_MM = 10
+PDF_MARKER_RADIUS_MM = 0.65
+PDF_TIME_TICK_LABEL_HALF_WIDTH_MM = 7
+PDF_TIME_TICK_LABEL_WIDTH_MM = 14
+PDF_MIN_TICK_GAP_MM = 16.5
+PDF_RIGHT_HR_LABEL_OFFSET_MM = 1.2
+PDF_RIGHT_MOVE_LABEL_OFFSET_MM = 9.0
+PDF_GRID_COLOR = (214, 210, 202)
+PDF_TICK_COLOR = (160, 160, 160)
 PDF_TITLE = "Owlet Dashboard - daily O2 dip report"
 PDF_DISCLAIMER = (
     "Retrospective trend viewing only. This report is not a medical monitor "
@@ -56,6 +70,7 @@ PDF_O2_FLOOR = 70.0
 PDF_O2_CEILING = 100.0
 PDF_SCALE_PAD_FRACTION = 0.08
 PDF_TIME_TICK_COUNT = 4
+PDF_INTERVAL_VALUES_CAPTION = "Interval values at labeled times"
 
 
 def pdf_filename(day_iso: str, extracted_at: datetime | None = None, tz: tzinfo | None = None) -> str:
@@ -252,6 +267,113 @@ def _draw_trace(
         pdf.set_y(top + PDF_TRACE_HEIGHT_MM + 2)
 
 
+def choose_overlay_label_indexes(
+    sample_count: int,
+    nadir_index: int | None,
+    *,
+    min_count: int = PDF_INTERVAL_LABEL_MIN_COUNT,
+    max_count: int = PDF_INTERVAL_LABEL_MAX_COUNT,
+) -> list[int]:
+    """Pick evenly spaced sample indexes, always keeping ends and the O2 nadir."""
+    if sample_count <= 0:
+        return []
+    if sample_count <= max_count:
+        indexes = list(range(sample_count))
+    else:
+        target = max(min_count, min(max_count, sample_count))
+        indexes = sorted({
+            round(step * (sample_count - 1) / (target - 1))
+            for step in range(target)
+        })
+    if nadir_index is None or nadir_index < 0 or nadir_index >= sample_count:
+        return indexes
+    if nadir_index in indexes:
+        return indexes
+    interior = [index for index in indexes if index not in (0, sample_count - 1)]
+    if len(indexes) >= max_count and interior:
+        nearest = min(interior, key=lambda index: abs(index - nadir_index))
+        indexes.remove(nearest)
+    indexes.append(nadir_index)
+    return sorted(set(indexes))
+
+
+def thin_overlay_label_indexes(
+    indexes: list[int],
+    sample_times: list[float],
+    *,
+    t0: float,
+    t1: float,
+    width_mm: float,
+    nadir_index: int | None,
+    min_gap_mm: float = PDF_MIN_TICK_GAP_MM,
+) -> list[int]:
+    """Drop interior labels that would collide, while keeping ends and the nadir."""
+    if len(indexes) <= 2:
+        return indexes
+    span = max(t1 - t0, 1)
+
+    def x_of(index: int) -> float:
+        return ((sample_times[index] - t0) / span) * width_mm
+
+    kept = [indexes[0]]
+    for index in indexes[1:-1]:
+        if x_of(index) - x_of(kept[-1]) >= min_gap_mm:
+            kept.append(index)
+    last = indexes[-1]
+    while len(kept) > 1 and x_of(last) - x_of(kept[-1]) < min_gap_mm:
+        dropped = kept.pop()
+        if nadir_index is not None and dropped == nadir_index:
+            kept.append(dropped)
+            break
+    if nadir_index is not None and nadir_index not in kept and nadir_index not in (indexes[0], last):
+        kept.append(nadir_index)
+        kept.sort()
+    kept.append(last)
+    return kept
+
+
+def _overlay_samples(
+    window: list[OwletReading],
+    movement_source: str,
+) -> list[dict[str, float | None]]:
+    samples: list[dict[str, float | None]] = []
+    for row in window:
+        oxygen = None if row.oxygen_saturation is None else float(row.oxygen_saturation)
+        heart_rate = None if row.heart_rate is None else float(row.heart_rate)
+        movement = movement_value(row, movement_source)
+        if oxygen is not None and oxygen <= 0:
+            oxygen = None
+        if heart_rate is not None and heart_rate <= 0:
+            heart_rate = None
+        if oxygen is None and heart_rate is None and movement is None:
+            continue
+        samples.append({
+            "t": _aware(row.recorded_at).timestamp(),
+            "o2": oxygen,
+            "hr": heart_rate,
+            "mv": None if movement is None else float(movement),
+        })
+    return samples
+
+
+def _nadir_sample_index(
+    samples: list[dict[str, float | None]],
+    lowest_oxygen_at: datetime,
+) -> int | None:
+    if not samples:
+        return None
+    target = _aware(lowest_oxygen_at).timestamp()
+    return min(range(len(samples)), key=lambda index: abs(float(samples[index]["t"]) - target))
+
+
+def _format_overlay_o2(value: float | None) -> str:
+    return "-" if value is None else f"{value:.1f}"
+
+
+def _format_overlay_int(value: float | None) -> str:
+    return "-" if value is None else f"{value:.0f}"
+
+
 def _collect_series(
     window: list[OwletReading],
     getter,
@@ -315,17 +437,41 @@ def draw_dip_overlay_chart(
     o2_lo, o2_hi = _series_bounds(o2_scale_values)
     hr_lo, hr_hi = _series_bounds(hr_vals or [0.0, 1.0])
     mv_lo, mv_hi = _series_bounds(mv_vals or [0.0], floor=0.0)
+    mv_lo = 0.0
 
-    left = pdf.l_margin + 14
-    width = PDF_TRACE_WIDTH_MM - 28
+    samples = _overlay_samples(window, movement_source)
+    nadir_index = _nadir_sample_index(samples, dip.lowest_oxygen_at)
+    left = pdf.l_margin + PDF_AXIS_LEFT_GUTTER_MM
+    width = PDF_TRACE_WIDTH_MM - PDF_AXIS_LEFT_GUTTER_MM - PDF_AXIS_RIGHT_GUTTER_MM
+    t0 = start.timestamp()
+    t1 = max(end.timestamp(), t0 + 1)
+    label_indexes = thin_overlay_label_indexes(
+        choose_overlay_label_indexes(len(samples), nadir_index),
+        [float(sample["t"]) for sample in samples],
+        t0=t0,
+        t1=t1,
+        width_mm=width,
+        nadir_index=nadir_index,
+    )
     top = pdf.get_y()
     height = PDF_DIP_CHART_HEIGHT_MM
     pdf.set_draw_color(210, 210, 210)
     pdf.set_fill_color(252, 250, 246)
     pdf.rect(left, top, width, height, style="DF")
 
-    t0 = start.timestamp()
-    t1 = max(end.timestamp(), t0 + 1)
+    span = max(t1 - t0, 1)
+
+    def x_of(stamp: float) -> float:
+        return left + ((stamp - t0) / span) * width
+
+    pdf.set_draw_color(*PDF_GRID_COLOR)
+    pdf.set_line_width(0.15)
+    pdf.set_dash_pattern(dash=0.7, gap=0.9)
+    for index in label_indexes:
+        grid_x = x_of(float(samples[index]["t"]))
+        pdf.line(grid_x, top, grid_x, top + height)
+    pdf.set_dash_pattern()
+
     _draw_polyline(
         pdf, mv_pts, t0=t0, t1=t1, left=left, width=width, top=top, height=height,
         lo=mv_lo, hi=mv_hi, color=PDF_MOVE_COLOR,
@@ -348,29 +494,97 @@ def draw_dip_overlay_chart(
             pdf.line(left, y, left + width, y)
             pdf.set_dash_pattern()
 
+    for index in label_indexes:
+        sample = samples[index]
+        marker_x = x_of(float(sample["t"]))
+        for key, lo, hi, color in (
+            ("mv", mv_lo, mv_hi, PDF_MOVE_COLOR),
+            ("hr", hr_lo, hr_hi, PDF_HR_COLOR),
+            ("o2", o2_lo, o2_hi, PDF_O2_COLOR),
+        ):
+            value = sample[key]
+            if value is None:
+                continue
+            pdf.set_fill_color(*color)
+            pdf.circle(marker_x, _y_of(float(value), lo, hi, top, height), PDF_MARKER_RADIUS_MM, style="F")
+
+    o2_shown_hi = max(o2_vals) if o2_vals else float(o2_warn)
+    o2_shown_lo = min(o2_vals) if o2_vals else float(o2_warn)
+    hr_shown_hi = max(hr_vals) if hr_vals else 0.0
+    hr_shown_lo = min(hr_vals) if hr_vals else 0.0
+    mv_shown_hi = max(mv_vals) if mv_vals else 0.0
+    mv_shown_lo = min(mv_vals) if mv_vals else 0.0
     pdf.set_font("Helvetica", size=6.5)
     pdf.set_text_color(*PDF_O2_COLOR)
-    pdf.text(pdf.l_margin, top + 3, f"{o2_hi:.0f}%")
-    pdf.text(pdf.l_margin, top + height, f"{o2_lo:.0f}%")
+    pdf.text(pdf.l_margin, _y_of(o2_shown_hi, o2_lo, o2_hi, top, height) + 1.2, f"{o2_shown_hi:.0f}%")
+    pdf.text(pdf.l_margin, top + height / 2 + 1, f"{((o2_lo + o2_hi) / 2):.0f}%")
+    pdf.text(pdf.l_margin, _y_of(o2_shown_lo, o2_lo, o2_hi, top, height) + 1.2, f"{o2_shown_lo:.0f}%")
     pdf.set_text_color(*PDF_HR_COLOR)
-    pdf.text(left + width + 1.5, top + 3, f"{hr_hi:.0f}")
-    pdf.text(left + width + 1.5, top + height, f"{hr_lo:.0f}")
+    pdf.text(
+        left + width + PDF_RIGHT_HR_LABEL_OFFSET_MM,
+        _y_of(hr_shown_hi, hr_lo, hr_hi, top, height) + 1.2,
+        f"{hr_shown_hi:.0f}",
+    )
+    pdf.text(
+        left + width + PDF_RIGHT_HR_LABEL_OFFSET_MM,
+        _y_of(hr_shown_lo, hr_lo, hr_hi, top, height) + 1.2,
+        f"{hr_shown_lo:.0f}",
+    )
+    pdf.set_text_color(*PDF_MOVE_COLOR)
+    pdf.text(
+        left + width + PDF_RIGHT_MOVE_LABEL_OFFSET_MM,
+        _y_of(mv_shown_hi, mv_lo, mv_hi, top, height) + 1.2,
+        f"{mv_shown_hi:.0f}",
+    )
+    pdf.text(
+        left + width + PDF_RIGHT_MOVE_LABEL_OFFSET_MM,
+        _y_of(mv_shown_lo, mv_lo, mv_hi, top, height) + 1.2,
+        f"{mv_shown_lo:.0f}",
+    )
 
     pdf.set_y(top + height + 1)
     tick_y = pdf.get_y()
     pdf.set_font("Helvetica", size=6.5)
     pdf.set_text_color(80, 80, 80)
-    span = max((end - start).total_seconds(), 1)
-    for index in range(PDF_TIME_TICK_COUNT + 1):
-        frac = index / PDF_TIME_TICK_COUNT
-        tick_at = start + timedelta(seconds=span * frac)
+    labeled_xs: list[float] = []
+    last_label_pos = len(label_indexes) - 1
+    for label_pos, index in enumerate(label_indexes):
+        sample = samples[index]
+        tick_at = datetime.fromtimestamp(float(sample["t"]), tz=UTC)
         label = format_clock(tick_at, tz)
-        x = left + frac * width
-        pdf.set_draw_color(160, 160, 160)
+        x = x_of(float(sample["t"]))
+        labeled_xs.append(x)
+        pdf.set_draw_color(*PDF_TICK_COLOR)
         pdf.line(x, top + height, x, top + height + 1.2)
-        text_x = min(max(x - 7, pdf.l_margin), left + width - 12)
+        text_width = pdf.get_string_width(label)
+        if label_pos == 0:
+            text_x = x
+        elif label_pos == last_label_pos:
+            text_x = x - text_width
+        else:
+            text_x = x - text_width / 2
+        text_x = min(max(text_x, pdf.l_margin), pdf.w - pdf.r_margin - text_width)
         pdf.text(text_x, tick_y + 3.2, label)
-    pdf.set_y(tick_y + 5)
+    pdf.set_y(tick_y + 4.6)
+
+    pdf.set_font("Helvetica", size=6.5)
+    pdf.set_text_color(70, 70, 70)
+    pdf.cell(0, 3.4, PDF_INTERVAL_VALUES_CAPTION, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    strip_top = pdf.get_y()
+    value_rows = (
+        ("O2", PDF_O2_COLOR, [_format_overlay_o2(samples[index]["o2"]) for index in label_indexes]),
+        ("HR", PDF_HR_COLOR, [_format_overlay_int(samples[index]["hr"]) for index in label_indexes]),
+        ("Mv", PDF_MOVE_COLOR, [_format_overlay_int(samples[index]["mv"]) for index in label_indexes]),
+    )
+    for row_offset, (row_label, color, values) in enumerate(value_rows):
+        row_y = strip_top + row_offset * PDF_VALUE_STRIP_ROW_MM
+        pdf.set_text_color(*color)
+        pdf.text(pdf.l_margin, row_y + 2.6, row_label)
+        for x, value in zip(labeled_xs, values, strict=True):
+            text_width = pdf.get_string_width(value)
+            text_x = min(max(x - text_width / 2, left), left + width - text_width)
+            pdf.text(text_x, row_y + 2.6, value)
+    pdf.set_y(strip_top + PDF_VALUE_STRIP_ROW_MM * len(value_rows) + 0.6)
 
     pdf.set_font("Helvetica", size=7)
     pdf.set_text_color(*PDF_O2_COLOR)
