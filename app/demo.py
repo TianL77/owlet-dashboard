@@ -31,6 +31,7 @@ ASSETS = {"/theme.css", "/insights.js", "/mini.css", "/mini.js", "/logo.svg",
           "/icon-512.png", "/manifest.webmanifest", "/preview-today.png"}
 READ_API = {"/api/health", "/api/me", "/api/accounts", "/api/history-settings",
             "/api/devices", "/api/device-info", "/api/readings", "/api/readings/window",
+            "/api/oxygen-dips/window", "/api/reports/oxygen-dips.pdf",
             "/api/summary", "/api/insights", "/api/rollups", "/api/notifications",
             "/api/widget", "/api/mini", "/api/events", "/api/oxygen-challenges"}
 

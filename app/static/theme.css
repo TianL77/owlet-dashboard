@@ -28,6 +28,7 @@
   /* Heart rate is a data series, not a severity: keep it clear of
      --bad/--warn so a normal trace never reads as an alarm. */
   --series-hr: #a21caf;
+  --series-move: #b45309;
   --shadow: 0 12px 34px rgba(28, 25, 23, .05);
   --radius-card: 18px;
   --radius-control: 10px;
@@ -55,6 +56,7 @@
   --nodata: rgba(15, 20, 45, .8);
   --o2-on: #60a5fa;
   --series-hr: #e879f9;
+  --series-move: #fbbf24;
   --shadow: 0 12px 34px rgba(0, 0, 0, .3);
   --nav-bg: rgba(11, 16, 35, .78);
 }
@@ -202,7 +204,7 @@ body.themed * { box-sizing: border-box; }
 .focus-backdrop { position: fixed; inset: 0; z-index: 90; background: rgba(10, 12, 30, .45);
   display: flex; align-items: center; justify-content: center; padding: 18px; }
 .focus-backdrop[hidden] { display: none; }
-.focus-sheet { width: min(560px, 100%); max-height: min(82vh, 640px); overflow-y: auto;
+.focus-sheet { width: min(560px, 100%); max-height: min(90vh, 820px); overflow-y: auto;
   padding: 18px 20px 20px; }
 .settings-sheet { width: min(760px, 100%); max-height: min(88vh, 700px); overflow: hidden;
   display: flex; flex-direction: column; padding: 18px 20px 0; }
@@ -379,6 +381,21 @@ body.themed * { box-sizing: border-box; }
 .focus-link { display: block; margin-top: 14px; text-align: center; color: var(--accent);
   text-decoration: none; font-size: 13px; font-weight: 600; }
 .focus-empty { color: var(--dim); font-size: 13px; text-align: center; padding: 26px 8px; }
+.focus-chart-move polyline { stroke: var(--series-move); }
+.focus-dips { margin-top: 12px; display: grid; gap: 8px; }
+.focus-dips-title { margin: 4px 0 0; font-size: 12px; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--faint); }
+.focus-dips-empty { margin: 8px 0 0; color: var(--dim); font-size: 12.5px; }
+.focus-dip { padding: 10px 12px; }
+.focus-dip header { display: flex; align-items: baseline; gap: 10px; margin: 0; }
+.focus-dip header b { font-variant-numeric: tabular-nums; font-size: 13px; }
+.focus-dip header span { color: var(--dim); font-size: 12px; }
+.focus-dip header .depth { margin-left: auto; color: var(--warn); font-weight: 600; }
+.focus-dip p { margin: 6px 0 0; color: var(--dim); font-size: 12px; line-height: 1.45; }
+.focus-dip-note { margin-top: 6px; color: var(--warn); font-size: 11.5px; }
+.report-download { display: inline-flex; align-items: center; gap: 8px; margin: 0 0 18px;
+  color: var(--accent); font-size: 13px; font-weight: 600; text-decoration: none; }
+.report-download:hover { text-decoration: underline; }
 
 /* live alert toasts (bottom corner; above the tab bar on phones) */
 .toast-rack { position: fixed; right: 14px; bottom: 14px; z-index: 130; display: grid;

@@ -35,7 +35,7 @@ from app.analytics import (
 from app.auth_routes import SESSION_COOKIE, current_user, require_user
 from app.auth_routes import router as auth_router
 from app.auth_store import AuthStore
-from app.config import Settings
+from app.config import Settings, account_timezone
 from app.dashboard import render_dashboard
 from app.demo import DESKTOP_ORIGIN, DesktopSampleHost
 from app.mini_page import mini_page
@@ -44,6 +44,16 @@ from app.now_page import render_now_page
 from app.owlet_client import OwletClient
 from app.owlet_errors import link_error
 from app.owlet_profiles import BABY_FIELDS, effective_preferences, fetch_profiles, save_profiles, sync_profiles
+from app.oxygen_dip_report import pdf_filename, render_oxygen_dip_pdf
+from app.oxygen_dips import (
+    DAY_CONTEXT_PADDING,
+    build_dip_report,
+    dips_overlapping_window,
+    find_raw_oxygen_dips,
+    group_dips_into_events,
+    local_day_bounds,
+    movement_source_from_prefs,
+)
 from app.poller import Poller, create_account_poller, create_owlet_poller, history_for_client
 from app.push import PushService, is_allowed_endpoint
 from app.push_store import (
@@ -129,6 +139,9 @@ def _reading_response(row, *, include_raw: bool = False) -> dict[str, object]:
         payload["movement"] = 0
         payload["movement_bucket"] = 0
         payload["oxygen_10_av"] = 0
+    source = row.raw.get("source") if isinstance(getattr(row, "raw", None), dict) else None
+    if isinstance(source, str) and source:
+        payload["source"] = source
     return payload
 
 
@@ -896,16 +909,19 @@ def create_app(
         rows = await store.exclude_challenge_readings(rows)
         return build_insights(rows)
 
-    async def _o2_thresholds_for(user: dict, ids: list[int]) -> tuple[int, int]:
-        """The account's oxygen tiers, so rollup counters match what the pages
-        paint. Falls back to the shipped defaults when nothing is configured."""
+    async def _prefs_for(user: dict, ids: list[int]) -> dict:
         accounts = await store.list_accounts(user_id=user["id"])
         scoped = set(ids)
         prefs = next(
             (a.get("dashboard_preferences") for a in accounts if int(a["id"]) in scoped),
             None,
         )
-        return resolve_o2_thresholds(prefs)
+        return prefs if isinstance(prefs, dict) else {}
+
+    async def _o2_thresholds_for(user: dict, ids: list[int]) -> tuple[int, int]:
+        """The account's oxygen tiers, so rollup counters match what the pages
+        paint. Falls back to the shipped defaults when nothing is configured."""
+        return resolve_o2_thresholds(await _prefs_for(user, ids))
 
     @app.get("/api/rollups")
     async def rollups(
@@ -1130,6 +1146,103 @@ def create_app(
             account_ids=await _scope(user, account),
         )
         return [_reading_response(row) for row in rows]
+
+    @app.get("/api/oxygen-dips/window")
+    async def oxygen_dips_window(
+        around: str = Query(min_length=10),
+        span: int = Query(default=45, ge=5, le=24 * 60),
+        account: int | None = Query(default=None, ge=1),
+        user: dict = Depends(require_user),
+    ):
+        """Individual raw O2 dips around a moment, for the focus inspection view."""
+        try:
+            center = datetime.fromisoformat(around.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid timestamp") from exc
+        if center.tzinfo is None:
+            center = center.replace(tzinfo=timezone.utc)
+        half = timedelta(minutes=span / 2)
+        try:
+            window_start, window_end = center - half, center + half
+        except OverflowError as exc:
+            raise HTTPException(status_code=400, detail="Invalid timestamp") from exc
+        ids = await _scope(user, account)
+        prefs = await _prefs_for(user, ids)
+        o2_warn, o2_critical = resolve_o2_thresholds(prefs)
+        rows = await store.get_readings_window(
+            start=window_start,
+            end=window_end,
+            account_ids=ids,
+        )
+        dips = dips_overlapping_window(
+            find_raw_oxygen_dips(
+                rows,
+                o2_warn=o2_warn,
+                movement_source=movement_source_from_prefs(prefs),
+            ),
+            window_start,
+            window_end,
+        )
+        events = group_dips_into_events(dips)
+        return {
+            "o2_warn": o2_warn,
+            "o2_critical": o2_critical,
+            "dips": [dip.to_dict() for dip in dips],
+            "events": [event.to_dict() for event in events],
+        }
+
+    @app.get("/api/reports/oxygen-dips.pdf")
+    async def oxygen_dips_pdf(
+        date_value: str | None = Query(default=None, alias="date"),
+        device: str | None = Query(default=None),
+        account: int | None = Query(default=None, ge=1),
+        user: dict = Depends(require_user),
+    ) -> Response:
+        """PDF of one local day's O2 dips. Defaults to yesterday in the account timezone."""
+        ids = await _scope(user, account)
+        prefs = await _prefs_for(user, ids)
+        tz = account_timezone(prefs)
+        if date_value:
+            try:
+                report_day = date.fromisoformat(date_value)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="date must be YYYY-MM-DD") from exc
+        else:
+            report_day = datetime.now(tz).date() - timedelta(days=1)
+        day_start, day_end = local_day_bounds(report_day, tz)
+        o2_warn, o2_critical = resolve_o2_thresholds(prefs)
+        rows = await store.get_analysis_readings(
+            hours=None,
+            limit=100_000,
+            device_serial=device,
+            account_ids=ids,
+            start=day_start - DAY_CONTEXT_PADDING,
+            end=day_end + DAY_CONTEXT_PADDING,
+        )
+        report = build_dip_report(
+            rows,
+            o2_warn=o2_warn,
+            o2_critical=o2_critical,
+            movement_source=movement_source_from_prefs(prefs),
+            day_start=day_start,
+            day_end=day_end,
+        )
+        baby_name = prefs.get("baby_name") if isinstance(prefs.get("baby_name"), str) else None
+        pdf_bytes = render_oxygen_dip_pdf(
+            report,
+            day_iso=report_day.isoformat(),
+            tz=tz,
+            baby_name=baby_name.strip() if baby_name else None,
+        )
+        filename = pdf_filename(report_day.isoformat())
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
+            },
+        )
 
     @app.post("/api/notifications/read")
     async def mark_notifications_read(account: int | None = Query(default=None, ge=1), user: dict = Depends(require_user)):

@@ -59,6 +59,8 @@ Analytics endpoints:
 - Notifications: <http://127.0.0.1:8888/api/notifications?hours=24>
 - Oxygen challenges: <http://127.0.0.1:8888/api/oxygen-challenges?hours=24>
 - Compact widget JSON: <http://127.0.0.1:8888/api/widget?hours=24>
+- Individual raw O₂ dips around a moment: <http://127.0.0.1:8888/api/oxygen-dips/window?around=2026-07-02T01:30:00Z&span=45>
+- Previous day's O₂ dip PDF (optional `?date=YYYY-MM-DD`): <http://127.0.0.1:8888/api/reports/oxygen-dips.pdf>
 
 The same compact widget payload is available on the tokenized share path at `/share/<token>/api/widget?hours=24`. iOS PWAs cannot create native Home Screen or Lock Screen widgets, but apps like Widgy or Scriptable can poll this JSON URL for a private glanceable widget.
 
@@ -78,6 +80,7 @@ Credit to the open-source libraries this project stands on:
 - [Pydantic](https://docs.pydantic.dev/) + [pydantic-settings](https://docs.pydantic.dev/latest/concepts/pydantic_settings/) — models and configuration
 - [Chart.js](https://www.chartjs.org/) + [chartjs-plugin-zoom](https://www.chartjs.org/chartjs-plugin-zoom/latest/) + [Hammer.js](https://hammerjs.github.io/) — charts with drag/pan/zoom
 - [argon2-cffi](https://argon2-cffi.readthedocs.io/) — password hashing
+- [fpdf2](https://py-pdf.github.io/fpdf2/) — daily O₂ dip PDF reports
 - [pytest](https://docs.pytest.org/) + [HTTPX](https://www.python-httpx.org/) + [Ruff](https://docs.astral.sh/ruff/) — tests and linting
 
 ## Notes on Owlet API fragility

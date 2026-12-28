@@ -84,6 +84,7 @@ NIGHT_BODY = """<div class="stars" aria-hidden="true"></div>
       <button id="nextNight" aria-label="Next night">›</button>
     </div>
     <p class="lede" id="lede"></p>
+    <a class="report-download" href="/api/reports/oxygen-dips.pdf">Download yesterday's O₂ dip PDF →</a>
     <div id="content"></div>"""
 
 NIGHT_SCRIPTS = """<script>
@@ -301,7 +302,8 @@ NIGHT_SCRIPTS = """<script>
       if (!dips.length) {
         return `<section><h2 class="section-title">Oxygen events</h2><div class="events">
           <div class="event card fine"><span class="tick">✓</span>No dips below ${O2.warn}% — nothing to review.</div>
-        </div></section>`;
+        </div>
+        <p class="week-note">Open a dip to see each raw recovery to the second, with movement on the same timeline.</p></section>`;
       }
       const items = dips.map(dip => {
         // center on the run's lowest bucket — the focus modal marks this moment
@@ -313,7 +315,8 @@ NIGHT_SCRIPTS = """<script>
         <span>${dipDepthText(dip)}</span>
         <span class="depth">↓ ${Math.round(dip.min)}% →</span></a>`;
       }).join('');
-      return `<section><h2 class="section-title">Oxygen events</h2><div class="events">${items}</div></section>`;
+      return `<section><h2 class="section-title">Oxygen events</h2><div class="events">${items}</div>
+        <p class="week-note">These rows still group neighbouring 5-minute buckets. Open a dip to see each individual raw recovery to the second.</p></section>`;
     }
 
     function renderWeek() {
