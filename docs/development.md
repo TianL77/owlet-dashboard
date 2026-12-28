@@ -60,8 +60,8 @@ Analytics endpoints:
 - Oxygen challenges: <http://127.0.0.1:8888/api/oxygen-challenges?hours=24>
 - Compact widget JSON: <http://127.0.0.1:8888/api/widget?hours=24>
 - Individual raw O₂ dips around a moment: <http://127.0.0.1:8888/api/oxygen-dips/window?around=2026-07-02T01:30:00Z&span=45>
-- Dip inspection modal: each individual raw dip card includes a compact overlay of O₂ %, heart rate, and movement from 5 seconds before dip start through 5 seconds after recovery (or last low sample if unresolved)
-- Previous day's O₂ dip PDF (optional `?date=YYYY-MM-DD` or `?date=today` for a partial day capped at extraction time): <http://127.0.0.1:8888/api/reports/oxygen-dips.pdf>
+- Dip inspection modal: each individual raw dip card includes a compact overlay of O₂ %, heart rate, and movement from 5 seconds before dip start through 5 seconds after recovery (or last low sample if unresolved). Sleep-state colour bands mark Deep sleep, Light sleep, Awake, and Inactive. Samples with raw movement ≥ 15 are motion artifacts and do not stretch clean dip duration.
+- Previous day's O₂ dip PDF (optional `?date=YYYY-MM-DD` or `?date=today` for a partial day capped at extraction time, `?tz=` IANA timezone, and `?min_duration_seconds=45` for the summary report): <http://127.0.0.1:8888/api/reports/oxygen-dips.pdf>
 - PDF per-dip overlays label 4–7 evenly spaced times, always including the O₂ nadir, with vertical gridlines and an O₂ / HR / movement value strip under the time ticks
 
 The same compact widget payload is available on the tokenized share path at `/share/<token>/api/widget?hours=24`. iOS PWAs cannot create native Home Screen or Lock Screen widgets, but apps like Widgy or Scriptable can poll this JSON URL for a private glanceable widget.

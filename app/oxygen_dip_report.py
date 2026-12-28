@@ -18,11 +18,15 @@ from app.models import OwletReading
 from app.oxygen_dips import (
     BACKFILL_AVERAGE_WINDOW_SECONDS,
     DIP_TRACE_PAD_SECONDS,
+    MOVEMENT_ARTIFACT_THRESHOLD,
+    SUMMARY_MIN_DURATION_SECONDS,
     OxygenDipEvent,
     RawOxygenDip,
     dip_trace_window,
     format_clock,
     movement_value,
+    normalized_sleep_state,
+    sleep_state_display_label,
     timezone_label,
 )
 from app.quality import is_offline_reading
@@ -33,7 +37,7 @@ PDF_TRACE_HEIGHT_MM = 22
 PDF_TRACE_WIDTH_MM = 186
 PDF_TRACE_PAD_SECONDS = 60
 PDF_DIP_CHART_HEIGHT_MM = 36
-PDF_DIP_BLOCK_HEIGHT_MM = 86
+PDF_DIP_BLOCK_HEIGHT_MM = 96
 PDF_PAGE_BOTTOM_MM = 278
 PDF_AXIS_LEFT_GUTTER_MM = 14
 PDF_AXIS_RIGHT_GUTTER_MM = 18
@@ -50,6 +54,10 @@ PDF_RIGHT_MOVE_LABEL_OFFSET_MM = 9.0
 PDF_GRID_COLOR = (214, 210, 202)
 PDF_TICK_COLOR = (160, 160, 160)
 PDF_TITLE = "Owlet Dashboard - daily O2 dip report"
+PDF_SUMMARY_TITLE = "Oxygen Dip Summary Report (>=45s)"
+PDF_SUMMARY_FILTER_NOTE = (
+    "Clean duration >= 45s; motion samples >= 15 excluded; Awake dips included & labelled"
+)
 PDF_DISCLAIMER = (
     "Retrospective trend viewing only. This report is not a medical monitor "
     "and does not replace the official Owlet app or Base Station alarms."
@@ -60,7 +68,9 @@ PDF_BACKFILL_NOTICE = (
     "not available for the imported periods."
 )
 PDF_ZERO_DIP_MESSAGE = "No dips below the O2 warning threshold were recorded on this day."
+PDF_ZERO_SUMMARY_DIP_MESSAGE = "No dips >= 45s"
 PDF_FILENAME_PREFIX = "owlet-o2-dips"
+PDF_SUMMARY_FILENAME_PREFIX = "owlet-oxygen-dips-summary-45s"
 PDF_O2_COLOR = (37, 99, 180)
 PDF_HR_COLOR = (162, 28, 175)
 PDF_MOVE_COLOR = (180, 120, 20)
@@ -71,13 +81,36 @@ PDF_O2_CEILING = 100.0
 PDF_SCALE_PAD_FRACTION = 0.08
 PDF_TIME_TICK_COUNT = 4
 PDF_INTERVAL_VALUES_CAPTION = "Interval values at labeled times"
+PDF_SLEEP_BAND_COLORS = {
+    "15": (232, 224, 245),
+    "8": (237, 233, 254),
+    "1": (254, 243, 199),
+    "0": (236, 232, 226),
+}
+PDF_SLEEP_LEGEND = (
+    ("15", "Deep sleep"),
+    ("8", "Light sleep"),
+    ("1", "Awake"),
+    ("0", "Inactive"),
+)
 
 
-def pdf_filename(day_iso: str, extracted_at: datetime | None = None, tz: tzinfo | None = None) -> str:
+def pdf_filename(
+    day_iso: str,
+    extracted_at: datetime | None = None,
+    tz: tzinfo | None = None,
+    *,
+    min_duration_seconds: int = 0,
+) -> str:
+    prefix = (
+        PDF_SUMMARY_FILENAME_PREFIX
+        if min_duration_seconds >= SUMMARY_MIN_DURATION_SECONDS
+        else PDF_FILENAME_PREFIX
+    )
     if extracted_at is None or tz is None:
-        return f"{PDF_FILENAME_PREFIX}-{day_iso}.pdf"
+        return f"{prefix}-{day_iso}.pdf"
     stamp = extracted_at.astimezone(tz).strftime("%H%M%S")
-    return f"{PDF_FILENAME_PREFIX}-{day_iso}-{stamp}.pdf"
+    return f"{prefix}-{day_iso}-{stamp}.pdf"
 
 
 class _DipReportPDF(FPDF):
@@ -95,6 +128,8 @@ def _status_label(dip: RawOxygenDip) -> str:
         return "interrupted by offline gap"
     if dip.status == "interrupted_gap":
         return "interrupted by missing data"
+    if dip.status == "interrupted_motion" or dip.ended_at_motion:
+        return "ended at motion"
     return "unresolved"
 
 
@@ -109,11 +144,20 @@ def _hr_context(dip: RawOxygenDip) -> str:
 
 def _movement_context(dip: RawOxygenDip) -> str:
     if dip.peak_movement is None:
-        return "-"
-    peak = f"peak {dip.peak_movement:.0f}"
-    if dip.movement_elevated:
-        return f"{peak}, elevated (>= {MOVEMENT_AWAKE_THRESHOLD})"
-    return f"{peak}, quiet"
+        peak = "-"
+    else:
+        peak = f"peak {dip.peak_movement:.0f}"
+        if dip.movement_elevated:
+            peak = f"{peak}, elevated (>= {MOVEMENT_AWAKE_THRESHOLD})"
+        else:
+            peak = f"{peak}, quiet"
+    if dip.ended_at_motion:
+        return f"{peak}, motion-trimmed"
+    return peak
+
+
+def _sleep_context(dip: RawOxygenDip) -> str:
+    return dip.sleep_state_summary or "Unknown"
 
 
 def _gap_text(dip: RawOxygenDip) -> str:
@@ -335,8 +379,8 @@ def thin_overlay_label_indexes(
 def _overlay_samples(
     window: list[OwletReading],
     movement_source: str,
-) -> list[dict[str, float | None]]:
-    samples: list[dict[str, float | None]] = []
+) -> list[dict[str, float | str | None]]:
+    samples: list[dict[str, float | str | None]] = []
     for row in window:
         oxygen = None if row.oxygen_saturation is None else float(row.oxygen_saturation)
         heart_rate = None if row.heart_rate is None else float(row.heart_rate)
@@ -347,13 +391,51 @@ def _overlay_samples(
             heart_rate = None
         if oxygen is None and heart_rate is None and movement is None:
             continue
+        state = normalized_sleep_state(row)
         samples.append({
             "t": _aware(row.recorded_at).timestamp(),
             "o2": oxygen,
             "hr": heart_rate,
             "mv": None if movement is None else float(movement),
+            "sleep_state": state,
+            "sleep_state_label": sleep_state_display_label(state),
         })
     return samples
+
+
+def _draw_sleep_state_bands(
+    pdf: _DipReportPDF,
+    samples: list[dict[str, float | str | None]],
+    *,
+    t0: float,
+    t1: float,
+    left: float,
+    width: float,
+    top: float,
+    height: float,
+) -> None:
+    if not samples:
+        return
+    span = max(t1 - t0, 1)
+
+    def x_of(stamp: float) -> float:
+        return left + ((stamp - t0) / span) * width
+
+    for index, sample in enumerate(samples):
+        state = sample.get("sleep_state")
+        color = PDF_SLEEP_BAND_COLORS.get(str(state) if state is not None else "")
+        if color is None:
+            continue
+        start_t = float(sample["t"])
+        if index + 1 < len(samples):
+            end_t = float(samples[index + 1]["t"])
+        else:
+            end_t = t1
+        band_left = x_of(start_t)
+        band_right = x_of(end_t)
+        band_width = max(0.4, band_right - band_left)
+        pdf.set_fill_color(*color)
+        pdf.rect(band_left, top, band_width, height, style="F")
 
 
 def _nadir_sample_index(
@@ -458,6 +540,9 @@ def draw_dip_overlay_chart(
     pdf.set_draw_color(210, 210, 210)
     pdf.set_fill_color(252, 250, 246)
     pdf.rect(left, top, width, height, style="DF")
+    _draw_sleep_state_bands(
+        pdf, samples, t0=t0, t1=t1, left=left, width=width, top=top, height=height
+    )
 
     span = max(t1 - t0, 1)
 
@@ -493,6 +578,14 @@ def draw_dip_overlay_chart(
             pdf.set_dash_pattern(dash=1, gap=1)
             pdf.line(left, y, left + width, y)
             pdf.set_dash_pattern()
+
+    if mv_lo <= MOVEMENT_ARTIFACT_THRESHOLD <= mv_hi:
+        motion_y = _y_of(float(MOVEMENT_ARTIFACT_THRESHOLD), mv_lo, mv_hi, top, height)
+        pdf.set_draw_color(*PDF_MOVE_COLOR)
+        pdf.set_line_width(0.2)
+        pdf.set_dash_pattern(dash=0.8, gap=1.1)
+        pdf.line(left, motion_y, left + width, motion_y)
+        pdf.set_dash_pattern()
 
     for index in label_indexes:
         sample = samples[index]
@@ -598,7 +691,19 @@ def draw_dip_overlay_chart(
     pdf.set_text_color(*PDF_WARN_COLOR)
     pdf.cell(28, 4, f"warn {o2_warn}%")
     pdf.set_text_color(*PDF_CRITICAL_COLOR)
-    pdf.cell(0, 4, f"crit {o2_critical}%", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.cell(22, 4, f"crit {o2_critical}%")
+    pdf.set_text_color(*PDF_MOVE_COLOR)
+    pdf.cell(0, 4, f"motion {MOVEMENT_ARTIFACT_THRESHOLD}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    pdf.set_font("Helvetica", size=6.5)
+    pdf.set_text_color(70, 70, 70)
+    pdf.cell(18, 4, "Sleep:")
+    for state, label in PDF_SLEEP_LEGEND:
+        pdf.set_fill_color(*PDF_SLEEP_BAND_COLORS[state])
+        pdf.rect(pdf.get_x(), pdf.get_y() + 0.7, 3.2, 2.6, style="F")
+        pdf.set_x(pdf.get_x() + 4)
+        pdf.cell(pdf.get_string_width(label) + 4, 4, label)
+    pdf.ln(4)
 
     nadir = f"nadir {dip.lowest_oxygen:.1f}% at {format_clock(dip.lowest_oxygen_at, tz)}"
     hr_note = (
@@ -621,10 +726,12 @@ def _dip_summary_line(dip: RawOxygenDip, tz: tzinfo, o2_warn: int) -> str:
     start = format_clock(dip.start_at, tz)
     if dip.from_backfill:
         start += "*"
+    motion_note = "  motion-trimmed" if dip.ended_at_motion else ""
     return (
         f"{start}  recovered {recovery}  {dip.duration_seconds}s under {o2_warn}%  "
         f"low {dip.lowest_oxygen:.1f}%  {_hr_context(dip)}  "
-        f"gap {_gap_text(dip)}  {_movement_context(dip)}"
+        f"gap {_gap_text(dip)}  {_movement_context(dip)}  "
+        f"{_sleep_context(dip)}{motion_note}"
     )
 
 
@@ -645,9 +752,17 @@ def render_oxygen_dip_pdf(
     pdf.set_margins(PDF_MARGIN_MM, PDF_MARGIN_MM, PDF_MARGIN_MM)
     pdf.add_page()
 
+    min_duration_seconds = int(report.get("min_duration_seconds") or 0)
+    summary_report = min_duration_seconds >= SUMMARY_MIN_DURATION_SECONDS
     pdf.set_font("Helvetica", "B", 16)
     pdf.set_text_color(20, 20, 20)
-    pdf.cell(0, 8, PDF_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.cell(
+        0,
+        8,
+        PDF_SUMMARY_TITLE if summary_report else PDF_TITLE,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
     pdf.set_font("Helvetica", size=11)
     who = f" for {baby_name}" if baby_name else ""
     pdf.cell(0, 6, f"Date covered: {day_iso}{who}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -673,14 +788,26 @@ def render_oxygen_dip_pdf(
     )
     lowest = report["lowest_oxygen"]
     lowest_text = "-" if lowest is None else f"{lowest:.1f}%"
-    pdf.cell(
-        0,
-        6,
-        f"Events: {report['event_count']}    "
-        f"Individual raw dips: {report['raw_dip_count']}    "
-        f"Lowest O2: {lowest_text}",
-        new_x=XPos.LMARGIN, new_y=YPos.NEXT,
-    )
+    filtered_count = int(report.get("filtered_dip_count") or report["raw_dip_count"])
+    if summary_report:
+        counts = (
+            f"Raw dips: {report['raw_dip_count']}    "
+            f"Dips >= {min_duration_seconds}s: {filtered_count}    "
+            f"Lowest O2: {lowest_text}"
+        )
+    else:
+        counts = (
+            f"Events: {report['event_count']}    "
+            f"Individual raw dips: {report['raw_dip_count']}    "
+            f"Lowest O2: {lowest_text}"
+        )
+    pdf.cell(0, 6, counts, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    if summary_report:
+        pdf.set_font("Helvetica", size=9)
+        pdf.set_text_color(70, 70, 70)
+        pdf.multi_cell(0, 4.5, PDF_SUMMARY_FILTER_NOTE)
+        pdf.set_font("Helvetica", size=11)
+        pdf.set_text_color(20, 20, 20)
     pdf.ln(2)
     pdf.set_font("Helvetica", size=9)
     pdf.set_text_color(70, 70, 70)
@@ -698,7 +825,14 @@ def render_oxygen_dip_pdf(
     if not dips:
         pdf.set_font("Helvetica", "B", 12)
         pdf.set_text_color(20, 20, 20)
-        pdf.multi_cell(0, 6, PDF_ZERO_DIP_MESSAGE)
+        empty_message = (
+            PDF_ZERO_SUMMARY_DIP_MESSAGE
+            if summary_report and int(report.get("raw_dip_count") or 0) > 0
+            else PDF_ZERO_DIP_MESSAGE
+            if not summary_report
+            else PDF_ZERO_SUMMARY_DIP_MESSAGE
+        )
+        pdf.multi_cell(0, 6, empty_message)
         return bytes(pdf.output())
 
     pdf.set_font("Helvetica", "B", 12)
@@ -711,10 +845,11 @@ def render_oxygen_dip_pdf(
         "Dur s",
         "Low O2",
         "HR context",
-        "Gap next",
+        "Gap",
         "Movement",
+        "Sleep state",
     )
-    widths = (22, 28, 16, 16, 42, 18, 44)
+    widths = (20, 26, 14, 14, 32, 12, 32, 36)
     pdf.set_font("Helvetica", "B", 8)
     pdf.set_fill_color(240, 236, 228)
     for header, width in zip(headers, widths, strict=True):
@@ -739,6 +874,7 @@ def render_oxygen_dip_pdf(
             _hr_context(dip),
             _gap_text(dip),
             _movement_context(dip),
+            _sleep_context(dip),
         )
         if pdf.get_y() > 270:
             pdf.add_page()
@@ -748,7 +884,7 @@ def render_oxygen_dip_pdf(
             pdf.ln()
             pdf.set_font("Helvetica", size=7.5)
         for value, width in zip(values, widths, strict=True):
-            pdf.cell(width, 6, value[:42], border=1)
+            pdf.cell(width, 6, value[:28], border=1)
         pdf.ln()
 
     if any(dip.from_backfill for dip in dips):

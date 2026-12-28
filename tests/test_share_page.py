@@ -31,6 +31,8 @@ SHARE_GET_APIS = (
     "/api/widget?hours=24",
     "/api/reports/oxygen-dips.pdf",
     "/api/reports/oxygen-dips.pdf?date=today",
+    "/api/reports/oxygen-dips.pdf?min_duration_seconds=45",
+    "/api/reports/oxygen-dips.pdf?date=today&min_duration_seconds=45&tz=Africa/Johannesburg",
 )
 WRITE_PATHS = (
     ("POST", "/api/events"),
@@ -105,6 +107,15 @@ async def test_share_now_page_matches_signed_in_shell_and_stays_prefixed(app_bun
     assert "body.share-mode #openSettings" in shared
     assert 'id="openSettings"' in shared
     assert "if (!window.OWLET_SHARE_MODE) window.location.href = '/login'" in shared
+    assert 'class="vital-expand"' in shared
+    assert "tap for detail" in shared
+    assert "chipDips" in shared
+    assert "owletShareHref" in shared
+    assert "appPathname(url.pathname) !== '/data'" in shared
+    assert "shareHref('/data?focus='" in shared
+    assert "Summary PDF" in shared
+    assert 'href="/night"' not in shared
+    assert 'href="/data"' not in shared
 
 
 @pytest.mark.asyncio
@@ -195,3 +206,79 @@ async def test_share_queries_prefer_the_active_account_over_a_disconnected_one(a
     assert [row["heart_rate"] for row in share_scoped] == [130]
     assert {account["id"] for account in share_accounts} == {active["id"]}
     assert shared.get(f"/share/{TOKEN}/api/readings?account={stale['id']}").status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_share_pages_keep_detail_inspect_controls_and_prefix_workbench_links(app_bundle):
+    _app, store, auth_store = app_bundle
+    await store.init()
+    user, _session = await make_user(auth_store, "parent@example.test")
+    account = await store.create_account(email="sock@example.test", user_id=user["id"])
+    stamp = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=5)
+    await _seed_reading(store, int(account["id"]), stamp.isoformat().replace("+00:00", "Z"), spo2=87)
+    app = create_app(
+        store=store, settings=make_settings(owlet_share_token=TOKEN), start_poller=False, auth_store=auth_store
+    )
+    client = client_for(app)
+    today = client.get(f"/share/{TOKEN}").text
+    night = client.get(f"/share/{TOKEN}/night").text
+    rhythms = client.get(f"/share/{TOKEN}/rhythms").text
+    data = client.get(f"/share/{TOKEN}/data").text
+
+    for html in (today, night, rhythms, data):
+        assert "window.OWLET_SHARE_MODE = true" in html
+        assert f'window.OWLET_SHARE_BASE = "/share/{TOKEN}"' in html
+        assert "window.owletShareHref = shareHref" in html
+        assert "appPathname(url.pathname) !== '/data'" in html
+        assert "shareHref('/data?focus='" in html
+        assert 'id="focusBackdrop"' in html
+        assert 'id="focusDataLink"' in html
+        assert "body.share-mode #logFeedBtn" in html
+        assert "body.share-mode #openSettings" in html
+        assert 'href="/login"' not in html
+
+    assert 'class="vital-expand"' in today
+    assert 'data-expand="o2"' in today
+    assert "chipDips" in today
+    assert "tap for detail" in today
+    assert "openMetricSheet" in today
+    assert "owletShareHref('/data?focus='" in today
+    assert "owletShareHref || (href => href))('/night')" in today
+    assert "owletShareHref || (href => href))('/data')" in today
+    assert "Summary PDF" in today
+
+    assert "raw trace" in night
+    assert "owletShareHref" in night
+    assert "/data?focus=" in night
+    assert "event card" in night
+    assert "Summary PDF" in night
+
+    assert "owletShareHref" in rhythms
+    assert "/data?focus=" in rhythms
+    assert 'class="cell"' in rhythms or "acto" in rhythms
+
+    assert "Daily insights" in data
+    assert 'id="dailyInsightsToggle"' in data
+    assert 'id="challengesToggle"' in data
+    assert 'id="readingsTable"' in data
+    assert f'href="/share/{TOKEN}"' in data
+    assert f'href="/share/{TOKEN}/night"' in data
+    assert f'href="/share/{TOKEN}/rhythms"' in data
+    assert "Summary PDF" in data
+    assert "Open</button>" in data or "data-challenge-id" in data
+
+    around = stamp.isoformat().replace("+00:00", "Z")
+    window = client.get(
+        f"/share/{TOKEN}/api/oxygen-dips/window",
+        params={"around": around, "span": 45},
+    )
+    assert window.status_code == 200
+    payload = window.json()
+    assert "dips" in payload
+    readings_window = client.get(
+        f"/share/{TOKEN}/api/readings/window",
+        params={"around": around, "span": 45},
+    )
+    assert readings_window.status_code == 200
+    challenge_list = client.get(f"/share/{TOKEN}/api/oxygen-challenges?hours=24")
+    assert challenge_list.status_code == 200

@@ -35,7 +35,7 @@ from app.analytics import (
 from app.auth_routes import SESSION_COOKIE, current_user, require_user
 from app.auth_routes import router as auth_router
 from app.auth_store import AuthStore
-from app.config import Settings, account_timezone
+from app.config import Settings
 from app.dashboard import render_dashboard
 from app.demo import DESKTOP_ORIGIN, DesktopSampleHost
 from app.mini_page import mini_page
@@ -48,13 +48,17 @@ from app.oxygen_dip_report import pdf_filename, render_oxygen_dip_pdf
 from app.oxygen_dips import (
     DAY_CONTEXT_PADDING,
     EXTRACTION_END_SLACK,
+    MIN_DURATION_SECONDS_MAX,
+    MOVEMENT_ARTIFACT_THRESHOLD,
     TODAY_DATE_TOKEN,
     build_dip_report,
+    dip_trace_samples,
     dips_overlapping_window,
     find_raw_oxygen_dips,
     group_dips_into_events,
     local_day_bounds,
     movement_source_from_prefs,
+    resolve_report_timezone,
 )
 from app.poller import Poller, create_account_poller, create_owlet_poller, history_for_client
 from app.push import PushService, is_allowed_endpoint
@@ -1336,20 +1340,29 @@ def create_app(
             end=window_end,
             account_ids=ids,
         )
+        movement_source = movement_source_from_prefs(prefs)
         dips = dips_overlapping_window(
             find_raw_oxygen_dips(
                 rows,
                 o2_warn=o2_warn,
-                movement_source=movement_source_from_prefs(prefs),
+                movement_source=movement_source,
             ),
             window_start,
             window_end,
         )
         events = group_dips_into_events(dips)
+        dip_payloads = []
+        for dip in dips:
+            payload = dip.to_dict()
+            payload["samples"] = dip_trace_samples(
+                dip, rows, movement_source=movement_source
+            )
+            dip_payloads.append(payload)
         return {
             "o2_warn": o2_warn,
             "o2_critical": o2_critical,
-            "dips": [dip.to_dict() for dip in dips],
+            "movement_artifact_threshold": MOVEMENT_ARTIFACT_THRESHOLD,
+            "dips": dip_payloads,
             "events": [event.to_dict() for event in events],
         }
 
@@ -1380,34 +1393,42 @@ def create_app(
             end=window_end,
             account_ids=ids,
         )
+        movement_source = movement_source_from_prefs(prefs)
         dips = dips_overlapping_window(
             find_raw_oxygen_dips(
                 rows,
                 o2_warn=o2_warn,
-                movement_source=movement_source_from_prefs(prefs),
+                movement_source=movement_source,
             ),
             window_start,
             window_end,
         )
         events = group_dips_into_events(dips)
+        dip_payloads = []
+        for dip in dips:
+            payload = dip.to_dict()
+            payload["samples"] = dip_trace_samples(
+                dip, rows, movement_source=movement_source
+            )
+            dip_payloads.append(payload)
         return {
             "o2_warn": o2_warn,
             "o2_critical": o2_critical,
-            "dips": [dip.to_dict() for dip in dips],
+            "movement_artifact_threshold": MOVEMENT_ARTIFACT_THRESHOLD,
+            "dips": dip_payloads,
             "events": [event.to_dict() for event in events],
         }
 
-    @app.get("/api/reports/oxygen-dips.pdf")
-    async def oxygen_dips_pdf(
-        date_value: str | None = Query(default=None, alias="date"),
-        device: str | None = Query(default=None),
-        account: int | None = Query(default=None, ge=1),
-        user: dict = Depends(require_user),
+    async def _oxygen_dips_pdf_response(
+        *,
+        ids: list[int],
+        prefs: dict,
+        date_value: str | None,
+        device: str | None,
+        tz_name: str | None,
+        min_duration_seconds: int,
     ) -> Response:
-        """PDF of one local day's O2 dips. Defaults to yesterday in the account timezone."""
-        ids = await _scope(user, account)
-        prefs = await _prefs_for(user, ids)
-        tz = account_timezone(prefs)
+        tz = resolve_report_timezone(tz_name)
         extracted_at = datetime.now(tz)
         today = extracted_at.date()
         if date_value:
@@ -1447,6 +1468,7 @@ def create_app(
             movement_source=movement_source_from_prefs(prefs),
             day_start=day_start,
             day_end=window_end + EXTRACTION_END_SLACK if partial_day else day_end,
+            min_duration_seconds=min_duration_seconds,
         )
         baby_name = prefs.get("baby_name") if isinstance(prefs.get("baby_name"), str) else None
         pdf_bytes = render_oxygen_dip_pdf(
@@ -1460,9 +1482,16 @@ def create_app(
             partial_day=partial_day,
         )
         filename = (
-            pdf_filename(report_day.isoformat(), extracted_at, tz)
+            pdf_filename(
+                report_day.isoformat(),
+                extracted_at,
+                tz,
+                min_duration_seconds=min_duration_seconds,
+            )
             if partial_day
-            else pdf_filename(report_day.isoformat())
+            else pdf_filename(
+                report_day.isoformat(), min_duration_seconds=min_duration_seconds
+            )
         )
         return Response(
             content=pdf_bytes,
@@ -1473,80 +1502,46 @@ def create_app(
             },
         )
 
+    @app.get("/api/reports/oxygen-dips.pdf")
+    async def oxygen_dips_pdf(
+        date_value: str | None = Query(default=None, alias="date"),
+        device: str | None = Query(default=None),
+        account: int | None = Query(default=None, ge=1),
+        tz: str | None = Query(default=None),
+        min_duration_seconds: int = Query(default=0, ge=0, le=MIN_DURATION_SECONDS_MAX),
+        user: dict = Depends(require_user),
+    ) -> Response:
+        """PDF of one local day's O2 dips. Defaults to yesterday in the resolved timezone."""
+        ids = await _scope(user, account)
+        prefs = await _prefs_for(user, ids)
+        return await _oxygen_dips_pdf_response(
+            ids=ids,
+            prefs=prefs,
+            date_value=date_value,
+            device=device,
+            tz_name=tz,
+            min_duration_seconds=min_duration_seconds,
+        )
+
     @app.get("/share/{token}/api/reports/oxygen-dips.pdf")
     async def shared_oxygen_dips_pdf(
         token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH),
         date_value: str | None = Query(default=None, alias="date"),
         device: str | None = Query(default=None),
         account: int | None = Query(default=None, ge=1),
+        tz: str | None = Query(default=None),
+        min_duration_seconds: int = Query(default=0, ge=0, le=MIN_DURATION_SECONDS_MAX),
     ) -> Response:
         _require_share_token(token, settings)
         ids = await _share_scope(account)
         prefs = await _prefs_for_ids(ids)
-        tz = account_timezone(prefs)
-        extracted_at = datetime.now(tz)
-        today = extracted_at.date()
-        if date_value:
-            date_token = date_value.strip().lower()
-            if date_token == TODAY_DATE_TOKEN:
-                report_day = today
-            else:
-                try:
-                    report_day = date.fromisoformat(date_value)
-                except ValueError as exc:
-                    raise HTTPException(
-                        status_code=400, detail="date must be today or YYYY-MM-DD"
-                    ) from exc
-        else:
-            report_day = today - timedelta(days=1)
-        day_start, day_end = local_day_bounds(report_day, tz)
-        partial_day = report_day == today
-        window_end = extracted_at.astimezone(day_end.tzinfo) if partial_day else day_end
-        query_end = (
-            window_end + EXTRACTION_END_SLACK
-            if partial_day
-            else day_end + DAY_CONTEXT_PADDING
-        )
-        o2_warn, o2_critical = resolve_o2_thresholds(prefs)
-        rows = await store.get_analysis_readings(
-            hours=None,
-            limit=100_000,
-            device_serial=device,
-            account_ids=ids,
-            start=day_start - DAY_CONTEXT_PADDING,
-            end=query_end,
-        )
-        report = build_dip_report(
-            rows,
-            o2_warn=o2_warn,
-            o2_critical=o2_critical,
-            movement_source=movement_source_from_prefs(prefs),
-            day_start=day_start,
-            day_end=window_end + EXTRACTION_END_SLACK if partial_day else day_end,
-        )
-        baby_name = prefs.get("baby_name") if isinstance(prefs.get("baby_name"), str) else None
-        pdf_bytes = render_oxygen_dip_pdf(
-            report,
-            day_iso=report_day.isoformat(),
-            tz=tz,
-            baby_name=baby_name.strip() if baby_name else None,
-            window_start=day_start,
-            window_end=window_end,
-            extracted_at=extracted_at,
-            partial_day=partial_day,
-        )
-        filename = (
-            pdf_filename(report_day.isoformat(), extracted_at, tz)
-            if partial_day
-            else pdf_filename(report_day.isoformat())
-        )
-        return Response(
-            content=pdf_bytes,
-            media_type="application/pdf",
-            headers={
-                "Content-Disposition": f'attachment; filename="{filename}"',
-                "Cache-Control": "no-store",
-            },
+        return await _oxygen_dips_pdf_response(
+            ids=ids,
+            prefs=prefs,
+            date_value=date_value,
+            device=device,
+            tz_name=tz,
+            min_duration_seconds=min_duration_seconds,
         )
 
     @app.post("/api/notifications/read")

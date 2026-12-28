@@ -4,6 +4,11 @@ Dashboard event lists still merge neighbouring 5-minute rollup buckets. This
 module walks the stored readings themselves so a parent or doctor can see each
 contiguous dip, the second it recovered, and whether a sensor gap or imported
 Owlet history (10-minute averages) makes the timing approximate.
+
+High-movement samples (raw ``movement >= 15``) are treated as motion artifacts:
+they cannot start, extend, or merge a dip, and they cannot stretch the reported
+clean recovery duration. Awake dips stay included whenever movement is below
+that threshold, and each dip records which sleep states were present.
 """
 
 from __future__ import annotations
@@ -11,11 +16,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.analytics import (
     DEFAULT_O2_CRITICAL,
     DEFAULT_O2_WARN,
     MOVEMENT_AWAKE_THRESHOLD,
+    sleep_state_label,
 )
 from app.models import HISTORY_SOURCE, OwletReading
 from app.quality import is_offline_reading
@@ -39,8 +46,30 @@ TODAY_DATE_TOKEN = "today"
 EXTRACTION_END_SLACK = timedelta(seconds=1)
 MOVEMENT_SOURCE_RAW = "raw"
 MOVEMENT_SOURCE_BUCKET = "bucket"
+# Raw accelerometer scale is 0-185; bucket is Owlet's normalized 0-100 level.
+MOVEMENT_ARTIFACT_THRESHOLD = 15
+MOVEMENT_RAW_FULL_SCALE = 185
+MOVEMENT_BUCKET_FULL_SCALE = 100
+MOVEMENT_ARTIFACT_BUCKET_THRESHOLD = round(
+    MOVEMENT_ARTIFACT_THRESHOLD * MOVEMENT_BUCKET_FULL_SCALE / MOVEMENT_RAW_FULL_SCALE
+)
+SUMMARY_MIN_DURATION_SECONDS = 45
+MIN_DURATION_SECONDS_MAX = 3600
+SLEEP_STATE_DISPLAY_ORDER = ("1", "8", "15", "0")
+SLEEP_STATE_DISPLAY_LABELS = {
+    "0": "Inactive",
+    "1": "Awake",
+    "8": "Light sleep",
+    "15": "Deep sleep",
+}
 
-DipStatus = Literal["recovered", "unresolved", "interrupted_offline", "interrupted_gap"]
+DipStatus = Literal[
+    "recovered",
+    "unresolved",
+    "interrupted_offline",
+    "interrupted_gap",
+    "interrupted_motion",
+]
 
 
 def _as_utc(moment: datetime) -> datetime:
@@ -69,6 +98,19 @@ def movement_value(reading: OwletReading, movement_source: str) -> float | None:
     return None
 
 
+def is_motion_artifact(reading: OwletReading) -> bool:
+    """True when the sample is too motion-affected to time a clean O2 dip.
+
+    Prefer the raw 0-185 ``movement`` value. Fall back to the 0-100 bucket only
+    when raw movement is missing, using the scaled equivalent of the raw cutoff.
+    """
+    if reading.movement is not None:
+        return float(reading.movement) >= MOVEMENT_ARTIFACT_THRESHOLD
+    if reading.movement_bucket is not None:
+        return float(reading.movement_bucket) >= MOVEMENT_ARTIFACT_BUCKET_THRESHOLD
+    return False
+
+
 def sample_interval_seconds(reading: OwletReading) -> int:
     return BACKFILL_SAMPLE_SECONDS if is_backfill_reading(reading) else LIVE_POLL_INTERVAL_SECONDS
 
@@ -79,6 +121,56 @@ def _oxygen_is_low(reading: OwletReading, o2_warn: int) -> bool:
         and float(reading.oxygen_saturation) < o2_warn
         and not is_offline_reading(reading)
     )
+
+
+def normalized_sleep_state(reading: OwletReading) -> str | None:
+    if reading.sleep_state is None:
+        return None
+    return str(reading.sleep_state)
+
+
+def sleep_state_display_label(value: str | int | float | None) -> str:
+    if value is None:
+        return "Unknown"
+    key = str(value)
+    if key in SLEEP_STATE_DISPLAY_LABELS:
+        return SLEEP_STATE_DISPLAY_LABELS[key]
+    raw = sleep_state_label(value)
+    return raw[:1].upper() + raw[1:] if raw else "Unknown"
+
+
+def format_sleep_state_summary(seconds_by_state: dict[str, int]) -> str:
+    present = [
+        (SLEEP_STATE_DISPLAY_LABELS.get(key, sleep_state_display_label(key)), seconds)
+        for key in SLEEP_STATE_DISPLAY_ORDER
+        if (seconds := int(seconds_by_state.get(key) or 0)) > 0
+    ]
+    extra = [
+        (sleep_state_display_label(key), int(seconds))
+        for key, seconds in seconds_by_state.items()
+        if key not in SLEEP_STATE_DISPLAY_LABELS and int(seconds) > 0
+    ]
+    present.extend(extra)
+    if not present:
+        return "Unknown"
+    if len(present) == 1:
+        return present[0][0]
+    return ", ".join(f"{label} {seconds}s" for label, seconds in present)
+
+
+def server_local_timezone() -> tzinfo:
+    local = datetime.now().astimezone().tzinfo
+    return local if local is not None else UTC
+
+
+def resolve_report_timezone(name: str | None) -> tzinfo:
+    """Honor a browser IANA zone; otherwise use the server's local timezone."""
+    if isinstance(name, str) and name.strip():
+        try:
+            return ZoneInfo(name.strip())
+        except (KeyError, ValueError, ZoneInfoNotFoundError):
+            pass
+    return server_local_timezone()
 
 
 @dataclass
@@ -99,6 +191,10 @@ class RawOxygenDip:
     sample_count: int
     gap_before_next_seconds: int | None = None
     device_serial: str = ""
+    ended_at_motion: bool = False
+    motion_at: datetime | None = None
+    sleep_state_seconds: dict[str, int] = field(default_factory=dict)
+    sleep_state_summary: str = "Unknown"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -118,6 +214,11 @@ class RawOxygenDip:
             "sample_count": self.sample_count,
             "gap_before_next_seconds": self.gap_before_next_seconds,
             "device_serial": self.device_serial,
+            "ended_at_motion": self.ended_at_motion,
+            "motion_trimmed": self.ended_at_motion,
+            "motion_at": None if self.motion_at is None else _as_utc(self.motion_at).isoformat(),
+            "sleep_state_seconds": dict(self.sleep_state_seconds),
+            "sleep_state_summary": self.sleep_state_summary,
         }
 
 
@@ -154,6 +255,16 @@ class _OpenDip:
     sample_count: int
     device_serial: str
     last_interval_seconds: int
+    sleep_state_seconds: dict[str, int] = field(default_factory=dict)
+
+
+def _add_sleep_seconds(open_dip: _OpenDip, reading: OwletReading) -> None:
+    state = normalized_sleep_state(reading)
+    if state is None:
+        return
+    open_dip.sleep_state_seconds[state] = (
+        open_dip.sleep_state_seconds.get(state, 0) + sample_interval_seconds(reading)
+    )
 
 
 def _update_open_dip(open_dip: _OpenDip, reading: OwletReading, movement_source: str) -> None:
@@ -181,6 +292,7 @@ def _update_open_dip(open_dip: _OpenDip, reading: OwletReading, movement_source:
     move = movement_value(reading, movement_source)
     if move is not None:
         open_dip.peak_movement = move if open_dip.peak_movement is None else max(open_dip.peak_movement, move)
+    _add_sleep_seconds(open_dip, reading)
 
 
 def _close_dip(
@@ -189,11 +301,14 @@ def _close_dip(
     status: DipStatus,
     recovery_at: datetime | None,
     end_at: datetime,
+    ended_at_motion: bool = False,
+    motion_at: datetime | None = None,
 ) -> RawOxygenDip:
     duration = int(max(0, (_as_utc(end_at) - _as_utc(open_dip.start_at)).total_seconds()))
     if duration == 0:
         duration = open_dip.last_interval_seconds
     peak = open_dip.peak_movement
+    sleep_seconds = dict(open_dip.sleep_state_seconds)
     return RawOxygenDip(
         start_at=open_dip.start_at,
         last_low_at=open_dip.last_low_at,
@@ -210,6 +325,10 @@ def _close_dip(
         from_backfill=open_dip.from_backfill,
         sample_count=open_dip.sample_count,
         device_serial=open_dip.device_serial,
+        ended_at_motion=ended_at_motion,
+        motion_at=motion_at,
+        sleep_state_seconds=sleep_seconds,
+        sleep_state_summary=format_sleep_state_summary(sleep_seconds),
     )
 
 
@@ -223,17 +342,35 @@ def find_raw_oxygen_dips(
 
     Offline rows and gaps longer than READING_GAP_SECONDS close an open dip as
     interrupted so a disconnect is never counted as continuous low oxygen.
+    Motion-artifact samples (raw movement >= 15) cannot start or extend a dip
+    and close an open dip as motion-trimmed so recovery time stays honest.
     """
     ordered = sorted(readings, key=lambda row: _as_utc(row.recorded_at))
     dips: list[RawOxygenDip] = []
     open_dip: _OpenDip | None = None
     previous: OwletReading | None = None
 
-    def close(status: DipStatus, recovery_at: datetime | None, end_at: datetime) -> None:
+    def close(
+        status: DipStatus,
+        recovery_at: datetime | None,
+        end_at: datetime,
+        *,
+        ended_at_motion: bool = False,
+        motion_at: datetime | None = None,
+    ) -> None:
         nonlocal open_dip
         if open_dip is None:
             return
-        dips.append(_close_dip(open_dip, status=status, recovery_at=recovery_at, end_at=end_at))
+        dips.append(
+            _close_dip(
+                open_dip,
+                status=status,
+                recovery_at=recovery_at,
+                end_at=end_at,
+                ended_at_motion=ended_at_motion,
+                motion_at=motion_at,
+            )
+        )
         open_dip = None
 
     for reading in ordered:
@@ -248,6 +385,16 @@ def find_raw_oxygen_dips(
 
         if is_offline_reading(reading) or reading.oxygen_saturation is None:
             close("interrupted_offline", None, recorded_at)
+            continue
+
+        if is_motion_artifact(reading):
+            close(
+                "interrupted_motion",
+                None,
+                recorded_at,
+                ended_at_motion=True,
+                motion_at=recorded_at,
+            )
             continue
 
         if _oxygen_is_low(reading, o2_warn):
@@ -269,6 +416,7 @@ def find_raw_oxygen_dips(
                     device_serial=reading.device_serial,
                     last_interval_seconds=sample_interval_seconds(reading),
                 )
+                _add_sleep_seconds(open_dip, reading)
             else:
                 _update_open_dip(open_dip, reading, movement_source)
             continue
@@ -284,14 +432,10 @@ def find_raw_oxygen_dips(
 
     for index, dip in enumerate(dips[:-1]):
         nxt = dips[index + 1]
-        if dip.recovery_at is not None:
-            dip.gap_before_next_seconds = int(
-                max(0, (_as_utc(nxt.start_at) - _as_utc(dip.recovery_at)).total_seconds())
-            )
-        else:
-            dip.gap_before_next_seconds = int(
-                max(0, (_as_utc(nxt.start_at) - _as_utc(dip.last_low_at)).total_seconds())
-            )
+        anchor = dip.recovery_at or dip.motion_at or dip.last_low_at
+        dip.gap_before_next_seconds = int(
+            max(0, (_as_utc(nxt.start_at) - _as_utc(anchor)).total_seconds())
+        )
     return dips
 
 
@@ -299,7 +443,7 @@ def group_dips_into_events(dips: list[RawOxygenDip]) -> list[OxygenDipEvent]:
     """Merge raw dips whose recovery-to-next-start gap is under one 5-minute bucket."""
     events: list[OxygenDipEvent] = []
     for dip in dips:
-        dip_end = dip.recovery_at or dip.last_low_at
+        dip_end = dip.recovery_at or dip.motion_at or dip.last_low_at
         if events:
             previous = events[-1]
             gap = (_as_utc(dip.start_at) - _as_utc(previous.end_at)).total_seconds()
@@ -328,7 +472,7 @@ def dips_overlapping_window(
     window_end = _as_utc(end)
     kept: list[RawOxygenDip] = []
     for dip in dips:
-        dip_end = dip.recovery_at or dip.last_low_at
+        dip_end = dip.recovery_at or dip.motion_at or dip.last_low_at
         if _as_utc(dip.start_at) < window_end and _as_utc(dip_end) >= window_start:
             kept.append(dip)
     return kept
@@ -345,12 +489,49 @@ def local_day_bounds(day: date | datetime, tz: tzinfo) -> tuple[datetime, dateti
     return start_local.astimezone(UTC), end_local.astimezone(UTC)
 
 
+def dip_close_at(dip: RawOxygenDip) -> datetime:
+    if dip.recovery_at is not None:
+        return dip.recovery_at
+    if dip.motion_at is not None:
+        return dip.motion_at
+    return dip.last_low_at
+
+
 def dip_trace_window(dip: RawOxygenDip) -> tuple[datetime, datetime]:
     """Inclusive chart window: 5s before dip start through 5s after recovery or close."""
     start = _as_utc(dip.start_at) - timedelta(seconds=DIP_TRACE_PAD_SECONDS)
-    close_at = dip.recovery_at if dip.recovery_at is not None else dip.last_low_at
-    end = _as_utc(close_at) + timedelta(seconds=DIP_TRACE_PAD_SECONDS)
+    end = _as_utc(dip_close_at(dip)) + timedelta(seconds=DIP_TRACE_PAD_SECONDS)
     return start, end
+
+
+def trace_sample_payload(reading: OwletReading, movement_source: str) -> dict[str, Any]:
+    state = normalized_sleep_state(reading)
+    return {
+        "recorded_at": _as_utc(reading.recorded_at).isoformat(),
+        "oxygen_saturation": None if reading.oxygen_saturation is None else float(reading.oxygen_saturation),
+        "heart_rate": None if reading.heart_rate is None else float(reading.heart_rate),
+        "movement": None if reading.movement is None else float(reading.movement),
+        "movement_bucket": None if reading.movement_bucket is None else float(reading.movement_bucket),
+        "movement_value": movement_value(reading, movement_source),
+        "sleep_state": state,
+        "sleep_state_label": sleep_state_display_label(state),
+        "motion_artifact": is_motion_artifact(reading),
+    }
+
+
+def dip_trace_samples(
+    dip: RawOxygenDip,
+    readings: list[OwletReading],
+    *,
+    movement_source: str = MOVEMENT_SOURCE_RAW,
+) -> list[dict[str, Any]]:
+    start, end = dip_trace_window(dip)
+    samples: list[dict[str, Any]] = []
+    for reading in readings:
+        recorded_at = _as_utc(reading.recorded_at)
+        if start <= recorded_at <= end and not is_offline_reading(reading):
+            samples.append(trace_sample_payload(reading, movement_source))
+    return samples
 
 
 def format_clock(moment: datetime | None, tz: tzinfo) -> str:
@@ -362,15 +543,24 @@ def format_clock(moment: datetime | None, tz: tzinfo) -> str:
 
 def timezone_label(tz: tzinfo) -> str:
     key = getattr(tz, "key", None)
-    if isinstance(key, str) and key:
-        return key
     offset = datetime.now(tz).utcoffset() or timedelta(0)
     total = int(offset.total_seconds())
     sign = "+" if total >= 0 else "-"
     total = abs(total)
     hours, remainder = divmod(total, 3600)
     minutes = remainder // 60
-    return f"UTC{sign}{hours:02d}:{minutes:02d}"
+    offset_label = f"UTC{sign}{hours:02d}:{minutes:02d}"
+    if isinstance(key, str) and key:
+        return f"{key} / {offset_label}"
+    return offset_label
+
+
+def filter_dips_by_clean_duration(
+    dips: list[RawOxygenDip], min_duration_seconds: int
+) -> list[RawOxygenDip]:
+    if min_duration_seconds <= 0:
+        return list(dips)
+    return [dip for dip in dips if dip.duration_seconds >= min_duration_seconds]
 
 
 def build_dip_report(
@@ -381,6 +571,7 @@ def build_dip_report(
     movement_source: str = MOVEMENT_SOURCE_RAW,
     day_start: datetime | None = None,
     day_end: datetime | None = None,
+    min_duration_seconds: int = 0,
 ) -> dict[str, Any]:
     dips = find_raw_oxygen_dips(readings, o2_warn=o2_warn, movement_source=movement_source)
     if day_start is not None and day_end is not None:
@@ -395,10 +586,12 @@ def build_dip_report(
                 dip.gap_before_next_seconds = None
             else:
                 nxt = dips[index + 1]
-                anchor = dip.recovery_at or dip.last_low_at
+                anchor = dip.recovery_at or dip.motion_at or dip.last_low_at
                 dip.gap_before_next_seconds = int(
                     max(0, (_as_utc(nxt.start_at) - _as_utc(anchor)).total_seconds())
                 )
+    raw_dip_count = len(dips)
+    dips = filter_dips_by_clean_duration(dips, min_duration_seconds)
     events = group_dips_into_events(dips)
     lowest = min((dip.lowest_oxygen for dip in dips), default=None)
     day_readings = readings
@@ -412,11 +605,14 @@ def build_dip_report(
         "o2_critical": o2_critical,
         "movement_source": movement_source,
         "event_count": len(events),
-        "raw_dip_count": len(dips),
+        "raw_dip_count": raw_dip_count,
+        "filtered_dip_count": len(dips),
+        "min_duration_seconds": min_duration_seconds,
         "lowest_oxygen": lowest,
         "contains_backfill": contains_backfill,
         "events": events,
         "dips": dips,
         "readings": readings,
         "day_readings": day_readings,
+        "movement_artifact_threshold": MOVEMENT_ARTIFACT_THRESHOLD,
     }
