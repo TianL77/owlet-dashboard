@@ -17,6 +17,8 @@ dependencies = [
   "tzdata>=2024.1",
   # Opt-in Web Push (VAPID signing + payload encryption); see app/push.py.
   "pywebpush>=2.5.0",
+  # Pure-Python PDF generation for the daily O2 dip report; no extra apt packages.
+  "fpdf2>=2.8.0",
 ]
 
 [project.optional-dependencies]

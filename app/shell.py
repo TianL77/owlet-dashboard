@@ -400,7 +400,7 @@ SHELL_JS = """<script>
     await accountReady;
     var url = new URL(input, window.location.origin);
     options = Object.assign({}, options || {});
-    if (viewAccountId && ['/api/readings', '/api/rollups', '/api/events', '/api/widget', '/api/devices', '/api/oxygen-challenges', '/api/device-info', '/api/readings/window', '/api/notifications', '/api/notifications/read'].indexOf(url.pathname) >= 0) {
+    if (viewAccountId && ['/api/readings', '/api/rollups', '/api/events', '/api/widget', '/api/devices', '/api/oxygen-challenges', '/api/device-info', '/api/readings/window', '/api/oxygen-dips/window', '/api/reports/oxygen-dips.pdf', '/api/notifications', '/api/notifications/read'].indexOf(url.pathname) >= 0) {
       url.searchParams.set('account', viewAccountId);
       if (url.pathname === '/api/events' && options.method === 'POST') {
         var body = JSON.parse(options.body); body.account_id = Number(viewAccountId); options.body = JSON.stringify(body);
@@ -1381,13 +1381,22 @@ SHELL_JS = """<script>
     if (value == null || value <= 0) return 'var(--faint)';   // sock off the foot
     return value < o2.critical ? 'var(--bad)' : value < o2.warn ? 'var(--warn)' : 'var(--accent)';
   }
-  function focusChartSvg(pts, t0, t1, height, zoneOf, isO2) {
+  function focusMovementValue(row) {
+    var prefs = shellPrefs() || {};
+    if (prefs.movement_source === 'bucket' && row.movement_bucket != null) return Number(row.movement_bucket);
+    if (row.movement != null) return Number(row.movement);
+    if (row.movement_bucket != null) return Number(row.movement_bucket);
+    return 0;
+  }
+  function focusChartSvg(pts, t0, t1, height, zoneOf, isO2, floorZero) {
     if (pts.length < 2) return null;
     var min = Infinity, max = -Infinity;
     pts.forEach(function (p) { if (p.y < min) min = p.y; if (p.y > max) max = p.y; });
     var loShown = min, hiShown = max;
     if (isO2) { min = Math.min(min, 91); max = Math.max(max, 99); }
+    if (floorZero) { min = Math.min(min, 0); loShown = Math.min(loShown, 0); }
     var pad = Math.max(0.5, (max - min) * 0.1); min -= pad; max += pad;
+    if (floorZero) min = Math.min(min, 0);
     var xOf = function (tv) { return ((tv - t0) / (t1 - t0)) * 360; };
     var yOf = function (v) { return (height - 2) - ((v - min) / (max - min)) * (height - 6); };
     var thresholds = '';
@@ -1421,6 +1430,48 @@ SHELL_JS = """<script>
     var ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12;
     return h + ':' + m + ' ' + ap;
   }
+  function focusClockSeconds(iso) {
+    if (!iso) return '—';
+    var d = new Date(iso);
+    if (!Number.isFinite(d.getTime())) return '—';
+    return String(d.getHours()).padStart(2, '0') + ':'
+      + String(d.getMinutes()).padStart(2, '0') + ':'
+      + String(d.getSeconds()).padStart(2, '0');
+  }
+  function focusDipStatus(dip) {
+    if (dip.status === 'recovered') return focusClockSeconds(dip.recovery_at);
+    if (dip.status === 'interrupted_offline') return 'interrupted by offline gap';
+    if (dip.status === 'interrupted_gap') return 'interrupted by missing data';
+    return 'unresolved';
+  }
+  function renderFocusDips(payload) {
+    var box = byId('focusDips');
+    if (!box) return;
+    var dips = (payload && payload.dips) || [];
+    var warn = (payload && payload.o2_warn) || window.owletO2(shellPrefs()).warn;
+    if (!dips.length) {
+      box.innerHTML = '<p class="focus-dips-empty">No individual raw dips below ' + warn + '% in this window.</p>';
+      return;
+    }
+    var rows = dips.map(function (dip) {
+      var recovery = focusDipStatus(dip);
+      var gap = dip.gap_before_next_seconds == null ? '—' : (dip.gap_before_next_seconds + 's');
+      var move = dip.peak_movement == null ? '—'
+        : ('peak ' + Math.round(dip.peak_movement) + (dip.movement_elevated ? ' · elevated' : ' · quiet'));
+      var hr = dip.heart_rate_at_lowest == null ? '—' : (Math.round(dip.heart_rate_at_lowest) + ' bpm');
+      var backfill = dip.from_backfill
+        ? '<div class="focus-dip-note">Imported Owlet history (10-minute averages) — per-second timing is not available.</div>'
+        : '';
+      return '<article class="focus-dip card">'
+        + '<header><b>' + focusClockSeconds(dip.start_at) + '</b>'
+        + '<span>recovered ' + escapeHtml(recovery) + '</span>'
+        + '<span class="depth">' + Number(dip.lowest_oxygen).toFixed(1) + '%</span></header>'
+        + '<p>' + dip.duration_seconds + 's under ' + warn + '% · HR ' + hr
+        + ' · gap to next ' + gap + ' · movement ' + escapeHtml(move) + '</p>'
+        + backfill + '</article>';
+    }).join('');
+    box.innerHTML = '<h3 class="focus-dips-title">Individual raw dips below ' + warn + '%</h3>' + rows;
+  }
   function renderFocusCharts() {
     var rows = focusState.rows;
     var t0 = focusState.center - focusState.span * 30000;
@@ -1430,8 +1481,12 @@ SHELL_JS = """<script>
       .map(function (r) { return { x: Date.parse(r.recorded_at), y: r.oxygen_saturation }; });
     var hrpts = valid.filter(function (r) { return r.heart_rate > 0; })
       .map(function (r) { return { x: Date.parse(r.recorded_at), y: r.heart_rate }; });
-    var o2 = focusChartSvg(o2pts, t0, t1, 130, focusO2Zone, true);
-    var hr = focusChartSvg(hrpts, t0, t1, 84, null, false);
+    var mvpts = valid.map(function (r) {
+      return { x: Date.parse(r.recorded_at), y: focusMovementValue(r) };
+    });
+    var o2 = focusChartSvg(o2pts, t0, t1, 130, focusO2Zone, true, false);
+    var hr = focusChartSvg(hrpts, t0, t1, 84, null, false, false);
+    var mv = focusChartSvg(mvpts, t0, t1, 72, null, false, true);
     var html = '';
     if (o2) html += '<div class="focus-chart">' + o2.svg
       + '<span class="fc-label">Oxygen</span>'
@@ -1441,6 +1496,10 @@ SHELL_JS = """<script>
       + '<span class="fc-label">Heart rate</span>'
       + '<span class="fc-ylab" style="top:3px">' + Math.round(hr.max) + '</span>'
       + '<span class="fc-ylab" style="bottom:3px">' + Math.round(hr.min) + '</span></div>';
+    if (mv) html += '<div class="focus-chart focus-chart-move">' + mv.svg
+      + '<span class="fc-label">Movement</span>'
+      + '<span class="fc-ylab" style="top:3px">' + Math.round(mv.max) + '</span>'
+      + '<span class="fc-ylab" style="bottom:3px">' + Math.round(mv.min) + '</span></div>';
     if (!html) html = '<div class="focus-empty">No readings in this window — the sock or collector was off.</div>';
     else {
       // Dip-type labels snap the marker onto the lowest raw reading near the
@@ -1479,13 +1538,19 @@ SHELL_JS = """<script>
     var iso = when.toISOString();
     byId('focusDataLink').href = '/data?focus=' + encodeURIComponent(iso) + '&span=' + focusState.span;
     byId('focusCharts').innerHTML = '<div class="focus-empty">Loading…</div>';
+    if (byId('focusDips')) byId('focusDips').innerHTML = '';
     var requested = focusState;
-    window.owletFetch('/api/readings/window?around=' + encodeURIComponent(iso) + '&span=' + focusState.span)
-      .then(function (r) { return r.json(); })
-      .then(function (rows) {
+    var windowQs = 'around=' + encodeURIComponent(iso) + '&span=' + focusState.span;
+    Promise.all([
+      window.owletFetch('/api/readings/window?' + windowQs).then(function (r) { return r.json(); }),
+      window.owletFetch('/api/oxygen-dips/window?' + windowQs).then(function (r) { return r.json(); })
+        .catch(function () { return { dips: [] }; })
+    ])
+      .then(function (pair) {
         if (focusState !== requested) return;   // closed or changed meanwhile
-        focusState.rows = rows || [];
+        focusState.rows = pair[0] || [];
         renderFocusCharts();
+        renderFocusDips(pair[1] || { dips: [] });
       })
       .catch(function () {
         if (focusState === requested) byId('focusCharts').innerHTML = '<div class="focus-empty">Could not load this window.</div>';
@@ -1545,8 +1610,11 @@ SHELL_JS = """<script>
       byId('focusReadout').textContent = 'no reading at ' + focusClock(t);
       return;
     }
+    var move = focusMovementValue(best);
+    var moveText = (Math.round(move * 10) / 10);
     byId('focusReadout').textContent = 'O₂ ' + Math.round(best.oxygen_saturation) + '% · '
-      + Math.round(best.heart_rate) + ' bpm · ' + focusClock(Date.parse(best.recorded_at));
+      + Math.round(best.heart_rate) + ' bpm · move ' + moveText + ' · '
+      + focusClock(Date.parse(best.recorded_at));
   }
 
   var TOAST_FRESH_MS = 15 * 60 * 1000;
@@ -1918,6 +1986,7 @@ def render_shell(
         <button type="button" data-span="360">6h</button>
       </div>
       <div class="focus-charts" id="focusCharts"></div>
+      <div class="focus-dips" id="focusDips"></div>
       <a id="focusDataLink" class="focus-link" href="/data">Open in the Data workbench →</a>
     </div>
   </div>
