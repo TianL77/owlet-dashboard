@@ -242,9 +242,11 @@ NOW_HEAD = """  <style>
     .feed-logrow { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
     .feed-logrow label { display: flex; align-items: center; gap: 7px; font-size: 13px;
       color: var(--dim); flex: none; }
-    .feed-logrow input[type="time"] { padding: 9px 10px; border: 1px solid var(--surface-line);
+    .feed-logrow input[type="time"],
+    .feed-logrow input[type="datetime-local"] { padding: 9px 10px; border: 1px solid var(--surface-line);
       border-radius: var(--radius-control); background: var(--surface); color: var(--ink);
       font-size: 13.5px; }
+    .feed-logrow { flex-wrap: wrap; }
     .feed-logrow .o2-action { flex: 1; }
     .feed-note { width: 100%; box-sizing: border-box; padding: 10px 12px;
       border: 1px solid var(--surface-line); border-radius: var(--radius-control);
@@ -1281,9 +1283,10 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
     let feedMin = Number(localStorage.getItem('owletFeedMin')) || 15;
 
     function feedWhatText(f) {
-      if (f.method === 'nursing') return 'nursed' + (f.duration_min ? ' · ' + Math.round(f.duration_min) + 'm' : '');
-      if (f.method === 'solids') return 'solids' + (f.note ? ' · ' + esc(f.note) : '');
-      if (f.amount_ml) return 'bottle · ' + fmtOz(f.amount_ml);
+      const note = f.note ? ' · ' + esc(f.note) : '';
+      if (f.method === 'nursing') return 'nursed' + (f.duration_min ? ' · ' + Math.round(f.duration_min) + 'm' : '') + note;
+      if (f.method === 'solids') return 'solids' + note;
+      if (f.amount_ml) return 'bottle · ' + fmtOz(f.amount_ml) + note;
       return f.note ? esc(f.note) : 'feed';
     }
     function feedHistoryRows() {
@@ -1361,14 +1364,16 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
           <input type="text" id="feedNote" class="feed-note" placeholder="oatmeal, pears… (optional)" maxlength="60" />`;
       }
       const now = new Date();
-      const timeValue = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const localStamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}T${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       const history = feedHistoryRows();
       const logForm = SHARE_MODE ? '' : `
         <h3 class="section-title" style="margin:14px 0 8px">Type</h3>
         <div class="flow-presets" id="feedTypes">${typeSeg}</div>
         ${amountBlock}
+        <h3 class="section-title" style="margin:14px 0 8px">Note</h3>
+        <input type="text" id="feedCareNote" class="feed-note" placeholder="milk thickener, spit-up… (optional)" maxlength="60" />
         <div class="feed-logrow">
-          <label>at <input type="time" id="feedTime" value="${timeValue}" /></label>
+          <label>at <input type="datetime-local" id="feedTime" value="${localStamp}" /></label>
           <button class="o2-action" id="feedLog" type="button">Log feed</button>
         </div>`;
       openSheet('Feeds',
@@ -1399,14 +1404,15 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       });
       el('feedLog').addEventListener('click', async () => {
         el('feedLog').disabled = true;
-        const timeText = el('feedTime').value || timeValue;
-        const [h, m] = timeText.split(':').map(Number);
-        const at = new Date(); at.setHours(h, m, 0, 0);
-        if (at.getTime() > Date.now() + 5 * 60 * 1000) at.setDate(at.getDate() - 1); // 11:50 PM logged at 12:10 AM
+        const timeText = el('feedTime').value || localStamp;
+        const at = new Date(timeText);
+        if (!Number.isFinite(at.getTime())) throw new Error('invalid feed time');
         const payload = { kind: 'Feeding', at: at.toISOString(), method: feedType };
+        const careNote = (el('feedCareNote') && el('feedCareNote').value.trim()) || '';
+        const solidsNote = (el('feedNote') && el('feedNote').value.trim()) || '';
+        payload.note = [solidsNote, careNote].filter(Boolean).join(' · ');
         if (feedType === 'bottle') payload.amount_ml = Math.round(feedOz * ML_PER_OZ * 10) / 10;
         else if (feedType === 'nursing') payload.duration_min = feedMin;
-        else payload.note = (el('feedNote') && el('feedNote').value.trim()) || '';
         try {
           const response = await window.owletFetch('/api/events', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },

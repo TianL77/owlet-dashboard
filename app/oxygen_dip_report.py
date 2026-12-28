@@ -56,7 +56,25 @@ PDF_TICK_COLOR = (160, 160, 160)
 PDF_TITLE = "Owlet Dashboard - daily O2 dip report"
 PDF_SUMMARY_TITLE = "Oxygen Dip Summary Report (>=45s)"
 PDF_SUMMARY_FILTER_NOTE = (
-    "Clean duration >= 45s; motion samples >= 15 excluded; Awake dips included & labelled"
+    "Continuous duration >= 45s, including brief motion while O2 stays below the "
+    "warning threshold. Pure motion-only stretches are excluded. Awake dips included & labelled"
+)
+PDF_TABLE_FONT_SIZE = 7
+PDF_TABLE_HEADER_HEIGHT_MM = 6
+PDF_TABLE_LINE_HEIGHT_MM = 3.6
+PDF_TABLE_CELL_PAD_MM = 0.6
+PDF_EVENT_TRACE_HEIGHT_MM = 24
+PDF_EVENT_AXIS_LEFT_MM = 12
+PDF_EVENT_AXIS_BOTTOM_MM = 6
+PDF_EVENT_BLOCK_HEIGHT_MM = 118
+PDF_FEED_SOURCE_LOGGED = "Logged feeds from the care log"
+PDF_FEED_SOURCE_ESTIMATED = (
+    "No feeds were logged for this day. Feed-cycle rows use estimated 3-hour anchors "
+    "at 00:00, 03:00, 06:00, 09:00, 12:00, 15:00, 18:00 and 21:00 local time."
+)
+PDF_IMPORTED_STATS_NOTE = (
+    "Imported Owlet 10-minute average rows are labelled with * and excluded from "
+    "second-level duration, episode, feed-cycle, and sleep-state statistics."
 )
 PDF_DISCLAIMER = (
     "Retrospective trend viewing only. This report is not a medical monitor "
@@ -136,23 +154,25 @@ def _status_label(dip: RawOxygenDip) -> str:
 def _hr_context(dip: RawOxygenDip) -> str:
     parts: list[str] = []
     if dip.heart_rate_at_lowest is not None:
-        parts.append(f"{int(round(dip.heart_rate_at_lowest))} bpm at low")
+        parts.append(f"{int(round(dip.heart_rate_at_lowest))}@low")
     if dip.min_heart_rate is not None and dip.max_heart_rate is not None:
-        parts.append(f"{int(round(dip.min_heart_rate))}-{int(round(dip.max_heart_rate))} bpm")
-    return "; ".join(parts) if parts else "-"
+        parts.append(f"{int(round(dip.min_heart_rate))}-{int(round(dip.max_heart_rate))}")
+    return " ".join(parts) if parts else "-"
 
 
 def _movement_context(dip: RawOxygenDip) -> str:
     if dip.peak_movement is None:
         peak = "-"
     else:
-        peak = f"peak {dip.peak_movement:.0f}"
-        if dip.movement_elevated:
-            peak = f"{peak}, elevated (>= {MOVEMENT_AWAKE_THRESHOLD})"
+        peak = f"pk {dip.peak_movement:.0f}"
+        if dip.elevated_movement_seconds:
+            peak = f"{peak} mv {dip.elevated_movement_seconds}s"
+        elif dip.movement_elevated:
+            peak = f"{peak} elev>={MOVEMENT_AWAKE_THRESHOLD}"
         else:
-            peak = f"{peak}, quiet"
+            peak = f"{peak} quiet"
     if dip.ended_at_motion:
-        return f"{peak}, motion-trimmed"
+        return f"{peak} end-motion"
     return peak
 
 
@@ -229,6 +249,12 @@ def _draw_polyline(
         previous_t = stamp
 
 
+def _format_axis_value(label: str, value: float) -> str:
+    if label == "O2 %":
+        return f"{value:.0f}%"
+    return f"{value:.0f}"
+
+
 def _draw_trace(
     pdf: _DipReportPDF,
     readings: list[OwletReading],
@@ -237,6 +263,7 @@ def _draw_trace(
     end: datetime,
     movement_source: str,
     o2_warn: int,
+    tz: tzinfo,
 ) -> None:
     window = [
         row
@@ -262,8 +289,11 @@ def _draw_trace(
             None,
         ),
     )
-    left = pdf.l_margin
-    usable = PDF_TRACE_WIDTH_MM
+    left = pdf.l_margin + PDF_EVENT_AXIS_LEFT_MM
+    usable = PDF_TRACE_WIDTH_MM - PDF_EVENT_AXIS_LEFT_MM
+    samples = _overlay_samples(window, movement_source)
+    start_label = format_clock(start, tz)
+    end_label = format_clock(end, tz)
     for label, color, getter, floor, ceiling in series:
         points: list[tuple[float, float]] = []
         values: list[float] = []
@@ -281,12 +311,26 @@ def _draw_trace(
         pdf.cell(0, 4, label, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
         top = pdf.get_y()
         pdf.set_draw_color(210, 210, 210)
-        pdf.rect(left, top, usable, PDF_TRACE_HEIGHT_MM)
-        if len(points) >= 2:
+        pdf.set_fill_color(252, 250, 246)
+        pdf.rect(left, top, usable, PDF_EVENT_TRACE_HEIGHT_MM, style="DF")
+        _draw_sleep_state_bands(
+            pdf,
+            samples,
+            t0=t0,
+            t1=t1,
+            left=left,
+            width=usable,
+            top=top,
+            height=PDF_EVENT_TRACE_HEIGHT_MM,
+        )
+        lo = 0.0
+        hi = 1.0
+        if values:
             lo = min(values) if floor is None else min(floor, min(values))
             hi = max(values) if ceiling is None else max(ceiling, max(values))
             if hi <= lo:
                 hi = lo + 1
+        if len(points) >= 2:
             _draw_polyline(
                 pdf,
                 points,
@@ -295,20 +339,39 @@ def _draw_trace(
                 left=left,
                 width=usable,
                 top=top,
-                height=PDF_TRACE_HEIGHT_MM,
+                height=PDF_EVENT_TRACE_HEIGHT_MM,
                 lo=lo,
                 hi=hi,
                 color=color,
             )
             if label == "O2 %":
-                warn_y = _y_of(o2_warn, lo, hi, top, PDF_TRACE_HEIGHT_MM)
-                if top <= warn_y <= top + PDF_TRACE_HEIGHT_MM:
+                warn_y = _y_of(o2_warn, lo, hi, top, PDF_EVENT_TRACE_HEIGHT_MM)
+                if top <= warn_y <= top + PDF_EVENT_TRACE_HEIGHT_MM:
                     pdf.set_draw_color(*PDF_WARN_COLOR)
                     pdf.set_line_width(0.2)
                     pdf.set_dash_pattern(dash=1, gap=1)
                     pdf.line(left, warn_y, left + usable, warn_y)
                     pdf.set_dash_pattern()
-        pdf.set_y(top + PDF_TRACE_HEIGHT_MM + 2)
+        shown_hi = max(values) if values else hi
+        shown_lo = min(values) if values else lo
+        pdf.set_font("Helvetica", size=6.5)
+        pdf.set_text_color(*color)
+        hi_label = _format_axis_value(label, shown_hi if values else hi)
+        lo_label = _format_axis_value(label, shown_lo if values else lo)
+        pdf.text(pdf.l_margin, top + 3.2, hi_label)
+        if lo_label != hi_label:
+            pdf.text(
+                pdf.l_margin,
+                top + PDF_EVENT_TRACE_HEIGHT_MM - 0.4,
+                lo_label,
+            )
+        axis_y = top + PDF_EVENT_TRACE_HEIGHT_MM + 3.4
+        pdf.set_font("Helvetica", size=6.5)
+        pdf.set_text_color(80, 80, 80)
+        pdf.text(left, axis_y, start_label)
+        end_width = pdf.get_string_width(end_label)
+        pdf.text(left + usable - end_width, axis_y, end_label)
+        pdf.set_y(top + PDF_EVENT_TRACE_HEIGHT_MM + PDF_EVENT_AXIS_BOTTOM_MM)
 
 
 def choose_overlay_label_indexes(
@@ -727,12 +790,211 @@ def _dip_summary_line(dip: RawOxygenDip, tz: tzinfo, o2_warn: int) -> str:
     if dip.from_backfill:
         start += "*"
     motion_note = "  motion-trimmed" if dip.ended_at_motion else ""
+    recovery_note = (
+        f"  recov {dip.recovery_seconds}s" if dip.recovery_seconds is not None else ""
+    )
     return (
         f"{start}  recovered {recovery}  {dip.duration_seconds}s under {o2_warn}%  "
-        f"low {dip.lowest_oxygen:.1f}%  {_hr_context(dip)}  "
-        f"gap {_gap_text(dip)}  {_movement_context(dip)}  "
-        f"{_sleep_context(dip)}{motion_note}"
+        f"low {dip.lowest_oxygen:.1f}%  <{dip.seconds_below_critical}s crit  "
+        f"{_hr_context(dip)}  gap {_gap_text(dip)}  {_movement_context(dip)}  "
+        f"{_sleep_context(dip)}{recovery_note}{motion_note}"
     )
+
+
+def _wrap_cell_lines(pdf: _DipReportPDF, text: str, width: float) -> list[str]:
+    usable = max(4.0, width - 2 * PDF_TABLE_CELL_PAD_MM)
+    words = str(text).split()
+    if not words:
+        return [""]
+    lines: list[str] = []
+    current = words[0]
+    for word in words[1:]:
+        trial = f"{current} {word}"
+        if pdf.get_string_width(trial) <= usable:
+            current = trial
+        else:
+            lines.append(current)
+            current = word
+    lines.append(current)
+    clipped: list[str] = []
+    for line in lines:
+        if pdf.get_string_width(line) <= usable:
+            clipped.append(line)
+            continue
+        piece = ""
+        for char in line:
+            trial = piece + char
+            if pdf.get_string_width(trial) <= usable:
+                piece = trial
+            else:
+                if piece:
+                    clipped.append(piece)
+                piece = char
+        if piece:
+            clipped.append(piece)
+    return clipped or [""]
+
+
+def _draw_wrapped_table(
+    pdf: _DipReportPDF,
+    headers: tuple[str, ...],
+    rows: list[tuple[str, ...]],
+    widths: tuple[float, ...],
+) -> None:
+    def draw_header() -> None:
+        pdf.set_font("Helvetica", "B", 8)
+        pdf.set_fill_color(240, 236, 228)
+        pdf.set_text_color(20, 20, 20)
+        for header, width in zip(headers, widths, strict=True):
+            pdf.cell(width, PDF_TABLE_HEADER_HEIGHT_MM, header, border=1, fill=True)
+        pdf.ln()
+
+    draw_header()
+    pdf.set_font("Helvetica", size=PDF_TABLE_FONT_SIZE)
+    pdf.set_text_color(20, 20, 20)
+    for row in rows:
+        wrapped = [
+            _wrap_cell_lines(pdf, value, width) for value, width in zip(row, widths, strict=True)
+        ]
+        line_count = max(len(lines) for lines in wrapped)
+        row_height = max(
+            PDF_TABLE_HEADER_HEIGHT_MM,
+            line_count * PDF_TABLE_LINE_HEIGHT_MM + 1.2,
+        )
+        if pdf.get_y() + row_height > PDF_PAGE_BOTTOM_MM:
+            pdf.add_page()
+            draw_header()
+            pdf.set_font("Helvetica", size=PDF_TABLE_FONT_SIZE)
+        x0 = pdf.l_margin
+        y0 = pdf.get_y()
+        x = x0
+        for lines, width in zip(wrapped, widths, strict=True):
+            pdf.rect(x, y0, width, row_height)
+            text_y = y0 + 1.0
+            for line in lines:
+                pdf.text(x + PDF_TABLE_CELL_PAD_MM, text_y + 2.4, line)
+                text_y += PDF_TABLE_LINE_HEIGHT_MM
+            x += width
+        pdf.set_xy(pdf.l_margin, y0 + row_height)
+
+
+def _fmt_seconds(value: int | None) -> str:
+    if value is None:
+        return "-"
+    return f"{int(value)}s"
+
+
+def _fmt_optional_o2(value: float | None) -> str:
+    if value is None:
+        return "-"
+    return f"{float(value):.1f}%"
+
+
+def _draw_executive_summary(pdf: _DipReportPDF, report: dict[str, Any], tz: tzinfo) -> None:
+    summary = report.get("executive_summary") or {}
+    episode = summary.get("episode_summary") or {}
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.set_text_color(20, 20, 20)
+    pdf.cell(0, 7, "Episode summary", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font("Helvetica", size=9)
+    pdf.set_text_color(40, 40, 40)
+    longest_stretch = _fmt_seconds(episode.get("longest_stretch_seconds"))
+    longest_episode = _fmt_seconds(episode.get("longest_episode_seconds"))
+    pdf.multi_cell(
+        0,
+        4.5,
+        f"Episodes: {int(episode.get('episode_count') or 0)}    "
+        f"Live stretches: {int(episode.get('stretch_count') or 0)}    "
+        f"Longest stretch: {longest_stretch}    "
+        f"Longest episode: {longest_episode}",
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    pdf.multi_cell(
+        0,
+        4.5,
+        f"Lowest O2: {_fmt_optional_o2(episode.get('lowest_oxygen'))}    "
+        f"Time < {report['o2_warn']}%: {_fmt_seconds(episode.get('seconds_below_warn'))}    "
+        f"Time < {report['o2_critical']}%: {_fmt_seconds(episode.get('seconds_below_critical'))}",
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    pdf.multi_cell(
+        0,
+        4.5,
+        f"Median recovery from nadir: {_fmt_seconds(episode.get('median_recovery_seconds'))}    "
+        f"Longest recovery: {_fmt_seconds(episode.get('longest_recovery_seconds'))}    "
+        f"Monitored live time: {summary.get('monitored_minutes') or 0} min",
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    imported = int(episode.get("imported_stretch_count") or 0)
+    if imported or report.get("contains_backfill"):
+        pdf.set_text_color(140, 70, 10)
+        pdf.multi_cell(0, 4.5, PDF_IMPORTED_STATS_NOTE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.set_text_color(40, 40, 40)
+    pdf.ln(2)
+
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.set_text_color(20, 20, 20)
+    pdf.cell(0, 7, "Feed-cycle breakdown", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    source = summary.get("feed_anchor_source")
+    pdf.set_font("Helvetica", size=8)
+    pdf.set_text_color(70, 70, 70)
+    pdf.multi_cell(
+        0,
+        4,
+        PDF_FEED_SOURCE_LOGGED if source == "logged" else PDF_FEED_SOURCE_ESTIMATED,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    feed_headers = (
+        "After feed",
+        "Mon min",
+        "s<warn/h",
+        "% time",
+        "s<crit",
+        "Stretches",
+    )
+    feed_widths = (28, 28, 32, 28, 28, 42)
+    feed_rows = []
+    for bucket in summary.get("feed_cycle") or []:
+        feed_rows.append((
+            str(bucket.get("label") or ""),
+            f"{float(bucket.get('monitored_minutes') or 0):.1f}",
+            f"{float(bucket.get('seconds_below_warn_per_monitored_hour') or 0):.1f}",
+            f"{float(bucket.get('percent_monitored_below_warn') or 0):.2f}%",
+            str(int(bucket.get("seconds_below_critical") or 0)),
+            str(int(bucket.get("stretch_count") or 0)),
+        ))
+    _draw_wrapped_table(pdf, feed_headers, feed_rows, feed_widths)
+    pdf.ln(3)
+
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.set_text_color(20, 20, 20)
+    pdf.cell(0, 7, "Sleep-state breakdown", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    sleep_headers = (
+        "State",
+        "Mon min",
+        "s<warn/h",
+        "Stretches",
+        "Longest",
+        "Lowest O2",
+    )
+    sleep_widths = (36, 28, 32, 28, 28, 34)
+    sleep_rows = []
+    for row in summary.get("sleep_states") or []:
+        sleep_rows.append((
+            str(row.get("label") or "Unknown"),
+            f"{float(row.get('monitored_minutes') or 0):.1f}",
+            f"{float(row.get('seconds_below_warn_per_monitored_hour') or 0):.1f}",
+            str(int(row.get("stretch_count") or 0)),
+            _fmt_seconds(row.get("longest_stretch_seconds")),
+            _fmt_optional_o2(row.get("lowest_oxygen")),
+        ))
+    _draw_wrapped_table(pdf, sleep_headers, sleep_rows, sleep_widths)
+    pdf.ln(3)
+    del tz
 
 
 def render_oxygen_dip_pdf(
@@ -788,7 +1050,11 @@ def render_oxygen_dip_pdf(
     )
     lowest = report["lowest_oxygen"]
     lowest_text = "-" if lowest is None else f"{lowest:.1f}%"
-    filtered_count = int(report.get("filtered_dip_count") or report["raw_dip_count"])
+    filtered_count = int(
+        report["filtered_dip_count"]
+        if report.get("filtered_dip_count") is not None
+        else report["raw_dip_count"]
+    )
     if summary_report:
         counts = (
             f"Raw dips: {report['raw_dip_count']}    "
@@ -817,6 +1083,7 @@ def render_oxygen_dip_pdf(
         pdf.set_text_color(140, 70, 10)
         pdf.multi_cell(0, 4.5, PDF_BACKFILL_NOTICE)
     pdf.ln(3)
+    _draw_executive_summary(pdf, report, tz)
 
     dips: list[RawOxygenDip] = report["dips"]
     events: list[OxygenDipEvent] = report["events"]
@@ -844,19 +1111,14 @@ def render_oxygen_dip_pdf(
         "Recovery",
         "Dur s",
         "Low O2",
-        "HR context",
+        f"<{int(report['o2_critical'])}s",
+        "HR",
         "Gap",
         "Movement",
         "Sleep state",
     )
-    widths = (20, 26, 14, 14, 32, 12, 32, 36)
-    pdf.set_font("Helvetica", "B", 8)
-    pdf.set_fill_color(240, 236, 228)
-    for header, width in zip(headers, widths, strict=True):
-        pdf.cell(width, 6, header, border=1, fill=True)
-    pdf.ln()
-
-    pdf.set_font("Helvetica", size=7.5)
+    widths = (20, 24, 12, 14, 12, 24, 12, 32, 36)
+    dip_rows: list[tuple[str, ...]] = []
     for dip in dips:
         recovery = (
             format_clock(dip.recovery_at, tz)
@@ -866,26 +1128,18 @@ def render_oxygen_dip_pdf(
         start = format_clock(dip.start_at, tz)
         if dip.from_backfill:
             start += "*"
-        values = (
+        dip_rows.append((
             start,
             recovery,
             str(dip.duration_seconds),
             f"{dip.lowest_oxygen:.1f}%",
+            str(dip.seconds_below_critical),
             _hr_context(dip),
             _gap_text(dip),
             _movement_context(dip),
             _sleep_context(dip),
-        )
-        if pdf.get_y() > 270:
-            pdf.add_page()
-            pdf.set_font("Helvetica", "B", 8)
-            for header, width in zip(headers, widths, strict=True):
-                pdf.cell(width, 6, header, border=1, fill=True)
-            pdf.ln()
-            pdf.set_font("Helvetica", size=7.5)
-        for value, width in zip(values, widths, strict=True):
-            pdf.cell(width, 6, value[:28], border=1)
-        pdf.ln()
+        ))
+    _draw_wrapped_table(pdf, headers, dip_rows, widths)
 
     if any(dip.from_backfill for dip in dips):
         pdf.ln(1)
@@ -935,7 +1189,7 @@ def render_oxygen_dip_pdf(
     pdf.cell(0, 7, "Event traces (O2, heart rate, movement)", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
     for index, event in enumerate(events, start=1):
-        if pdf.get_y() > 230:
+        if pdf.get_y() > PDF_PAGE_BOTTOM_MM - PDF_EVENT_BLOCK_HEIGHT_MM:
             pdf.add_page()
         pdf.set_font("Helvetica", "B", 10)
         pdf.set_text_color(20, 20, 20)
@@ -963,6 +1217,7 @@ def render_oxygen_dip_pdf(
             end=event.end_at + timedelta(seconds=pad),
             movement_source=movement_source,
             o2_warn=o2_warn,
+            tz=tz,
         )
         pdf.ln(2)
 

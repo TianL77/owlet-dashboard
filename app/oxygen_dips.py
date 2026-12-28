@@ -5,10 +5,14 @@ module walks the stored readings themselves so a parent or doctor can see each
 contiguous dip, the second it recovered, and whether a sensor gap or imported
 Owlet history (10-minute averages) makes the timing approximate.
 
-High-movement samples (raw ``movement >= 15``) are treated as motion artifacts:
-they cannot start, extend, or merge a dip, and they cannot stretch the reported
-clean recovery duration. Awake dips stay included whenever movement is below
-that threshold, and each dip records which sleep states were present.
+High-movement samples (raw ``movement >= 15``) cannot start a dip on their own,
+so a stretch made only of motion artifacts is excluded. Once a quiet low-O2
+sample has opened a stretch, later motion samples stay inside that stretch
+whenever oxygen is still below the warning threshold, so a brief wriggle does
+not chop a prolonged desaturation into short pieces. Each stretch records
+duration, nadir, seconds below the critical threshold, recovery time from
+nadir, and how many seconds had elevated movement. Awake dips stay included,
+and each dip records which sleep states were present.
 """
 
 from __future__ import annotations
@@ -55,6 +59,17 @@ MOVEMENT_ARTIFACT_BUCKET_THRESHOLD = round(
 )
 SUMMARY_MIN_DURATION_SECONDS = 45
 MIN_DURATION_SECONDS_MAX = 3600
+# Stretches whose recovery-to-next-start gap is at most this long form one episode.
+EPISODE_RECOVERY_GAP_SECONDS = 60
+# Post-feed analysis uses six 30-minute buckets covering three hours after a feed.
+FEED_CYCLE_BUCKET_MINUTES = 30
+FEED_CYCLE_BUCKET_COUNT = 6
+FEED_CYCLE_WINDOW_MINUTES = FEED_CYCLE_BUCKET_MINUTES * FEED_CYCLE_BUCKET_COUNT
+# When no feeds are logged, estimate cycles from these local clock hours.
+ESTIMATED_FEED_ANCHOR_HOURS = (0, 3, 6, 9, 12, 15, 18, 21)
+SECONDS_PER_HOUR = 3600
+SECONDS_PER_MINUTE = 60
+CARE_EVENT_FEED_KIND = "Feeding"
 SLEEP_STATE_DISPLAY_ORDER = ("1", "8", "15", "0")
 SLEEP_STATE_DISPLAY_LABELS = {
     "0": "Inactive",
@@ -195,6 +210,10 @@ class RawOxygenDip:
     motion_at: datetime | None = None
     sleep_state_seconds: dict[str, int] = field(default_factory=dict)
     sleep_state_summary: str = "Unknown"
+    seconds_below_critical: int = 0
+    recovery_seconds: int | None = None
+    elevated_movement_seconds: int = 0
+    quiet_low_seconds: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -219,6 +238,10 @@ class RawOxygenDip:
             "motion_at": None if self.motion_at is None else _as_utc(self.motion_at).isoformat(),
             "sleep_state_seconds": dict(self.sleep_state_seconds),
             "sleep_state_summary": self.sleep_state_summary,
+            "seconds_below_critical": self.seconds_below_critical,
+            "recovery_seconds": self.recovery_seconds,
+            "elevated_movement_seconds": self.elevated_movement_seconds,
+            "quiet_low_seconds": self.quiet_low_seconds,
         }
 
 
@@ -256,6 +279,10 @@ class _OpenDip:
     device_serial: str
     last_interval_seconds: int
     sleep_state_seconds: dict[str, int] = field(default_factory=dict)
+    seconds_below_critical: int = 0
+    elevated_movement_seconds: int = 0
+    quiet_low_seconds: int = 0
+    o2_critical: int = DEFAULT_O2_CRITICAL
 
 
 def _add_sleep_seconds(open_dip: _OpenDip, reading: OwletReading) -> None:
@@ -265,6 +292,17 @@ def _add_sleep_seconds(open_dip: _OpenDip, reading: OwletReading) -> None:
     open_dip.sleep_state_seconds[state] = (
         open_dip.sleep_state_seconds.get(state, 0) + sample_interval_seconds(reading)
     )
+
+
+def _record_stretch_sample_stats(open_dip: _OpenDip, reading: OwletReading) -> None:
+    interval = sample_interval_seconds(reading)
+    oxygen = float(reading.oxygen_saturation)  # type: ignore[arg-type]
+    if oxygen < open_dip.o2_critical:
+        open_dip.seconds_below_critical += interval
+    if is_motion_artifact(reading):
+        open_dip.elevated_movement_seconds += interval
+    else:
+        open_dip.quiet_low_seconds += interval
 
 
 def _update_open_dip(open_dip: _OpenDip, reading: OwletReading, movement_source: str) -> None:
@@ -293,6 +331,7 @@ def _update_open_dip(open_dip: _OpenDip, reading: OwletReading, movement_source:
     if move is not None:
         open_dip.peak_movement = move if open_dip.peak_movement is None else max(open_dip.peak_movement, move)
     _add_sleep_seconds(open_dip, reading)
+    _record_stretch_sample_stats(open_dip, reading)
 
 
 def _close_dip(
@@ -309,6 +348,11 @@ def _close_dip(
         duration = open_dip.last_interval_seconds
     peak = open_dip.peak_movement
     sleep_seconds = dict(open_dip.sleep_state_seconds)
+    recovery_seconds = None
+    if recovery_at is not None:
+        recovery_seconds = int(
+            max(0, (_as_utc(recovery_at) - _as_utc(open_dip.lowest_oxygen_at)).total_seconds())
+        )
     return RawOxygenDip(
         start_at=open_dip.start_at,
         last_low_at=open_dip.last_low_at,
@@ -329,6 +373,10 @@ def _close_dip(
         motion_at=motion_at,
         sleep_state_seconds=sleep_seconds,
         sleep_state_summary=format_sleep_state_summary(sleep_seconds),
+        seconds_below_critical=open_dip.seconds_below_critical,
+        recovery_seconds=recovery_seconds,
+        elevated_movement_seconds=open_dip.elevated_movement_seconds,
+        quiet_low_seconds=open_dip.quiet_low_seconds,
     )
 
 
@@ -336,14 +384,17 @@ def find_raw_oxygen_dips(
     readings: list[OwletReading],
     *,
     o2_warn: int = DEFAULT_O2_WARN,
+    o2_critical: int = DEFAULT_O2_CRITICAL,
     movement_source: str = MOVEMENT_SOURCE_RAW,
 ) -> list[RawOxygenDip]:
     """Walk readings in time order and emit each contiguous below-threshold run.
 
     Offline rows and gaps longer than READING_GAP_SECONDS close an open dip as
     interrupted so a disconnect is never counted as continuous low oxygen.
-    Motion-artifact samples (raw movement >= 15) cannot start or extend a dip
-    and close an open dip as motion-trimmed so recovery time stays honest.
+    A motion-artifact sample cannot start a stretch. Once a quiet low-O2 sample
+    has opened a stretch, later motion samples stay inside it while oxygen is
+    still below the warning threshold. A motion sample at or above the warning
+    threshold ends the open stretch.
     """
     ordered = sorted(readings, key=lambda row: _as_utc(row.recorded_at))
     dips: list[RawOxygenDip] = []
@@ -387,18 +438,14 @@ def find_raw_oxygen_dips(
             close("interrupted_offline", None, recorded_at)
             continue
 
-        if is_motion_artifact(reading):
-            close(
-                "interrupted_motion",
-                None,
-                recorded_at,
-                ended_at_motion=True,
-                motion_at=recorded_at,
-            )
-            continue
+        oxygen_is_low = _oxygen_is_low(reading, o2_warn)
+        motion_artifact = is_motion_artifact(reading)
 
-        if _oxygen_is_low(reading, o2_warn):
+        if oxygen_is_low:
             if open_dip is None:
+                if motion_artifact:
+                    # Pure motion artifacts cannot start a stretch.
+                    continue
                 oxygen = float(reading.oxygen_saturation)
                 heart = None if reading.heart_rate is None else float(reading.heart_rate)
                 move = movement_value(reading, movement_source)
@@ -415,10 +462,23 @@ def find_raw_oxygen_dips(
                     sample_count=1,
                     device_serial=reading.device_serial,
                     last_interval_seconds=sample_interval_seconds(reading),
+                    o2_critical=o2_critical,
                 )
                 _add_sleep_seconds(open_dip, reading)
+                _record_stretch_sample_stats(open_dip, reading)
             else:
+                # Keep brief motion inside an already-open low-O2 stretch.
                 _update_open_dip(open_dip, reading, movement_source)
+            continue
+
+        if motion_artifact and open_dip is not None:
+            close(
+                "interrupted_motion",
+                None,
+                recorded_at,
+                ended_at_motion=True,
+                motion_at=recorded_at,
+            )
             continue
 
         close("recovered", recorded_at, recorded_at)
@@ -563,6 +623,11 @@ def filter_dips_by_clean_duration(
     return [dip for dip in dips if dip.duration_seconds >= min_duration_seconds]
 
 
+def live_second_level_dips(dips: list[RawOxygenDip]) -> list[RawOxygenDip]:
+    """Imported 10-minute averages cannot contribute second-level duration stats."""
+    return [dip for dip in dips if not dip.from_backfill]
+
+
 def build_dip_report(
     readings: list[OwletReading],
     *,
@@ -572,8 +637,15 @@ def build_dip_report(
     day_start: datetime | None = None,
     day_end: datetime | None = None,
     min_duration_seconds: int = 0,
+    care_events: list[dict[str, Any]] | None = None,
+    tz: tzinfo | None = None,
 ) -> dict[str, Any]:
-    dips = find_raw_oxygen_dips(readings, o2_warn=o2_warn, movement_source=movement_source)
+    dips = find_raw_oxygen_dips(
+        readings,
+        o2_warn=o2_warn,
+        o2_critical=o2_critical,
+        movement_source=movement_source,
+    )
     if day_start is not None and day_end is not None:
         dips = [
             dip
@@ -591,6 +663,9 @@ def build_dip_report(
                     max(0, (_as_utc(nxt.start_at) - _as_utc(anchor)).total_seconds())
                 )
     raw_dip_count = len(dips)
+    unfiltered_dips = list(dips)
+    if min_duration_seconds >= SUMMARY_MIN_DURATION_SECONDS:
+        dips = live_second_level_dips(dips)
     dips = filter_dips_by_clean_duration(dips, min_duration_seconds)
     events = group_dips_into_events(dips)
     lowest = min((dip.lowest_oxygen for dip in dips), default=None)
@@ -600,6 +675,22 @@ def build_dip_report(
             row for row in readings if day_start <= _as_utc(row.recorded_at) < day_end
         ]
     contains_backfill = any(is_backfill_reading(row) for row in day_readings)
+    from app.oxygen_dip_summary import build_executive_summary
+
+    executive_summary = build_executive_summary(
+        readings=day_readings if day_start is not None else readings,
+        dips=unfiltered_dips,
+        listed_dips=dips,
+        o2_warn=o2_warn,
+        o2_critical=o2_critical,
+        care_events=care_events or [],
+        tz=tz or UTC,
+        day_start=day_start,
+        day_end=day_end,
+        movement_source=movement_source,
+    )
+    live_listed = live_second_level_dips(dips)
+    live_lowest = min((dip.lowest_oxygen for dip in live_listed), default=None)
     return {
         "o2_warn": o2_warn,
         "o2_critical": o2_critical,
@@ -608,11 +699,13 @@ def build_dip_report(
         "raw_dip_count": raw_dip_count,
         "filtered_dip_count": len(dips),
         "min_duration_seconds": min_duration_seconds,
-        "lowest_oxygen": lowest,
+        "lowest_oxygen": live_lowest if live_lowest is not None else lowest,
         "contains_backfill": contains_backfill,
         "events": events,
         "dips": dips,
         "readings": readings,
         "day_readings": day_readings,
         "movement_artifact_threshold": MOVEMENT_ARTIFACT_THRESHOLD,
+        "executive_summary": executive_summary,
+        "care_events": care_events or [],
     }

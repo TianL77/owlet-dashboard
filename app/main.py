@@ -48,6 +48,7 @@ from app.oxygen_dip_report import pdf_filename, render_oxygen_dip_pdf
 from app.oxygen_dips import (
     DAY_CONTEXT_PADDING,
     EXTRACTION_END_SLACK,
+    FEED_CYCLE_WINDOW_MINUTES,
     MIN_DURATION_SECONDS_MAX,
     MOVEMENT_ARTIFACT_THRESHOLD,
     TODAY_DATE_TOKEN,
@@ -1461,14 +1462,24 @@ def create_app(
             start=day_start - DAY_CONTEXT_PADDING,
             end=query_end,
         )
+        report_day_end = window_end + EXTRACTION_END_SLACK if partial_day else day_end
+        care_events = await store.get_care_events(
+            hours=None,
+            limit=2000,
+            account_ids=ids,
+            start=day_start - timedelta(minutes=FEED_CYCLE_WINDOW_MINUTES),
+            end=report_day_end,
+        )
         report = build_dip_report(
             rows,
             o2_warn=o2_warn,
             o2_critical=o2_critical,
             movement_source=movement_source_from_prefs(prefs),
             day_start=day_start,
-            day_end=window_end + EXTRACTION_END_SLACK if partial_day else day_end,
+            day_end=report_day_end,
             min_duration_seconds=min_duration_seconds,
+            care_events=care_events,
+            tz=tz,
         )
         baby_name = prefs.get("baby_name") if isinstance(prefs.get("baby_name"), str) else None
         pdf_bytes = render_oxygen_dip_pdf(

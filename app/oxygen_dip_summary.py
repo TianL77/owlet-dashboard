@@ -1,0 +1,421 @@
+"""Doctor-facing daily O2 dip summaries: episodes, feed cycles, sleep states.
+
+Imported Owlet 10-minute averages are labelled elsewhere and excluded from the
+second-level duration and per-hour statistics computed here.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta, tzinfo
+from typing import Any
+
+from app.models import OwletReading
+from app.oxygen_dips import (
+    CARE_EVENT_FEED_KIND,
+    EPISODE_RECOVERY_GAP_SECONDS,
+    ESTIMATED_FEED_ANCHOR_HOURS,
+    FEED_CYCLE_BUCKET_COUNT,
+    FEED_CYCLE_BUCKET_MINUTES,
+    FEED_CYCLE_WINDOW_MINUTES,
+    LIVE_POLL_INTERVAL_SECONDS,
+    READING_GAP_SECONDS,
+    SECONDS_PER_HOUR,
+    SECONDS_PER_MINUTE,
+    SLEEP_STATE_DISPLAY_LABELS,
+    SLEEP_STATE_DISPLAY_ORDER,
+    RawOxygenDip,
+    _as_utc,
+    dip_close_at,
+    is_backfill_reading,
+    live_second_level_dips,
+    sample_interval_seconds,
+    sleep_state_display_label,
+)
+from app.quality import is_offline_reading
+
+FEED_ANCHOR_SOURCE_LOGGED = "logged"
+FEED_ANCHOR_SOURCE_ESTIMATED = "estimated"
+FEED_CYCLE_BUCKET_LABELS = tuple(
+    f"{index * FEED_CYCLE_BUCKET_MINUTES}-{(index + 1) * FEED_CYCLE_BUCKET_MINUTES}m"
+    for index in range(FEED_CYCLE_BUCKET_COUNT)
+)
+
+
+def _parse_event_time(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return _as_utc(value)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return _as_utc(moment)
+
+
+def logged_feed_times(care_events: list[dict[str, Any]]) -> list[datetime]:
+    feeds: list[datetime] = []
+    for event in care_events:
+        if str(event.get("kind") or "") != CARE_EVENT_FEED_KIND:
+            continue
+        moment = _parse_event_time(event.get("at"))
+        if moment is not None:
+            feeds.append(moment)
+    return sorted(feeds)
+
+
+def estimated_feed_anchors(
+    day_start: datetime,
+    day_end: datetime,
+    tz: tzinfo,
+) -> list[datetime]:
+    """Local 3-hour anchors covering the report window, including the prior cycle."""
+    start_local = _as_utc(day_start).astimezone(tz)
+    end_local = _as_utc(day_end).astimezone(tz)
+    first_day = (start_local - timedelta(hours=FEED_CYCLE_WINDOW_MINUTES // 60)).date()
+    last_day = end_local.date()
+    anchors: list[datetime] = []
+    cursor = first_day
+    while cursor <= last_day:
+        for hour in ESTIMATED_FEED_ANCHOR_HOURS:
+            local = datetime(cursor.year, cursor.month, cursor.day, hour, tzinfo=tz)
+            moment = local.astimezone(UTC)
+            window_end = moment + timedelta(minutes=FEED_CYCLE_WINDOW_MINUTES)
+            if window_end > _as_utc(day_start) and moment < _as_utc(day_end):
+                anchors.append(moment)
+        cursor += timedelta(days=1)
+    return anchors
+
+
+def resolve_feed_anchors(
+    *,
+    care_events: list[dict[str, Any]],
+    day_start: datetime | None,
+    day_end: datetime | None,
+    tz: tzinfo,
+) -> tuple[list[datetime], str]:
+    logged = logged_feed_times(care_events)
+    if day_start is not None and day_end is not None:
+        window_start = _as_utc(day_start) - timedelta(minutes=FEED_CYCLE_WINDOW_MINUTES)
+        window_end = _as_utc(day_end)
+        logged = [moment for moment in logged if window_start <= moment < window_end]
+    if logged:
+        return logged, FEED_ANCHOR_SOURCE_LOGGED
+    if day_start is None or day_end is None:
+        return [], FEED_ANCHOR_SOURCE_ESTIMATED
+    return estimated_feed_anchors(day_start, day_end, tz), FEED_ANCHOR_SOURCE_ESTIMATED
+
+
+def _sample_span_seconds(
+    reading: OwletReading,
+    next_reading: OwletReading | None,
+) -> int:
+    interval = sample_interval_seconds(reading)
+    if next_reading is None:
+        return interval
+    gap = (_as_utc(next_reading.recorded_at) - _as_utc(reading.recorded_at)).total_seconds()
+    if gap <= 0:
+        return interval
+    if gap > READING_GAP_SECONDS:
+        return interval
+    return int(min(interval, gap))
+
+
+def _live_monitored_samples(
+    readings: list[OwletReading],
+) -> list[tuple[OwletReading, int]]:
+    ordered = sorted(readings, key=lambda row: _as_utc(row.recorded_at))
+    samples: list[tuple[OwletReading, int]] = []
+    for index, reading in enumerate(ordered):
+        if is_backfill_reading(reading) or is_offline_reading(reading):
+            continue
+        if reading.oxygen_saturation is None:
+            continue
+        nxt = ordered[index + 1] if index + 1 < len(ordered) else None
+        samples.append((reading, _sample_span_seconds(reading, nxt)))
+    return samples
+
+
+def _seconds_per_monitored_hour(low_seconds: int, monitored_seconds: int) -> float:
+    if monitored_seconds <= 0:
+        return 0.0
+    return low_seconds * SECONDS_PER_HOUR / monitored_seconds
+
+
+def _percent_of_monitored(low_seconds: int, monitored_seconds: int) -> float:
+    if monitored_seconds <= 0:
+        return 0.0
+    return 100.0 * low_seconds / monitored_seconds
+
+
+@dataclass
+class OxygenDipEpisode:
+    start_at: datetime
+    end_at: datetime
+    dips: list[RawOxygenDip] = field(default_factory=list)
+    longest_stretch_seconds: int = 0
+    lowest_oxygen: float = 100.0
+    seconds_below_warn: int = 0
+    seconds_below_critical: int = 0
+    recovery_seconds: list[int] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "start_at": _as_utc(self.start_at).isoformat(),
+            "end_at": _as_utc(self.end_at).isoformat(),
+            "stretch_count": len(self.dips),
+            "longest_stretch_seconds": self.longest_stretch_seconds,
+            "lowest_oxygen": self.lowest_oxygen,
+            "seconds_below_warn": self.seconds_below_warn,
+            "seconds_below_critical": self.seconds_below_critical,
+            "recovery_seconds": list(self.recovery_seconds),
+        }
+
+
+def group_stretches_into_episodes(
+    dips: list[RawOxygenDip],
+    *,
+    recovery_gap_seconds: int = EPISODE_RECOVERY_GAP_SECONDS,
+) -> list[OxygenDipEpisode]:
+    """Group live stretches separated by recoveries of at most ``recovery_gap_seconds``."""
+    live = live_second_level_dips(dips)
+    episodes: list[OxygenDipEpisode] = []
+    for dip in live:
+        close_at = dip_close_at(dip)
+        if episodes:
+            previous = episodes[-1]
+            gap = (_as_utc(dip.start_at) - _as_utc(previous.end_at)).total_seconds()
+            if gap <= recovery_gap_seconds:
+                previous.dips.append(dip)
+                previous.end_at = close_at
+                previous.longest_stretch_seconds = max(
+                    previous.longest_stretch_seconds, dip.duration_seconds
+                )
+                previous.lowest_oxygen = min(previous.lowest_oxygen, dip.lowest_oxygen)
+                previous.seconds_below_warn += dip.duration_seconds
+                previous.seconds_below_critical += dip.seconds_below_critical
+                if dip.recovery_seconds is not None:
+                    previous.recovery_seconds.append(dip.recovery_seconds)
+                continue
+        episode = OxygenDipEpisode(
+            start_at=dip.start_at,
+            end_at=close_at,
+            dips=[dip],
+            longest_stretch_seconds=dip.duration_seconds,
+            lowest_oxygen=dip.lowest_oxygen,
+            seconds_below_warn=dip.duration_seconds,
+            seconds_below_critical=dip.seconds_below_critical,
+            recovery_seconds=[] if dip.recovery_seconds is None else [dip.recovery_seconds],
+        )
+        episodes.append(episode)
+    return episodes
+
+
+def _empty_feed_bucket(label: str) -> dict[str, Any]:
+    return {
+        "label": label,
+        "monitored_seconds": 0,
+        "monitored_minutes": 0.0,
+        "seconds_below_warn": 0,
+        "seconds_below_warn_per_monitored_hour": 0.0,
+        "percent_monitored_below_warn": 0.0,
+        "seconds_below_critical": 0,
+        "stretch_count": 0,
+    }
+
+
+def build_feed_cycle_breakdown(
+    *,
+    readings: list[OwletReading],
+    dips: list[RawOxygenDip],
+    feed_anchors: list[datetime],
+    o2_warn: int,
+    o2_critical: int,
+) -> list[dict[str, Any]]:
+    buckets = [_empty_feed_bucket(label) for label in FEED_CYCLE_BUCKET_LABELS]
+    if not feed_anchors:
+        return buckets
+    ordered_anchors = sorted(_as_utc(moment) for moment in feed_anchors)
+    live_dips = live_second_level_dips(dips)
+
+    def bucket_index_for(moment: datetime) -> int | None:
+        stamp = _as_utc(moment)
+        latest = None
+        for anchor in ordered_anchors:
+            if anchor <= stamp:
+                latest = anchor
+            else:
+                break
+        if latest is None:
+            return None
+        elapsed = (stamp - latest).total_seconds()
+        if elapsed < 0 or elapsed >= FEED_CYCLE_WINDOW_MINUTES * SECONDS_PER_MINUTE:
+            return None
+        return min(
+            FEED_CYCLE_BUCKET_COUNT - 1,
+            int(elapsed // (FEED_CYCLE_BUCKET_MINUTES * SECONDS_PER_MINUTE)),
+        )
+
+    for reading, span in _live_monitored_samples(readings):
+        index = bucket_index_for(reading.recorded_at)
+        if index is None:
+            continue
+        bucket = buckets[index]
+        bucket["monitored_seconds"] += span
+        oxygen = float(reading.oxygen_saturation)  # type: ignore[arg-type]
+        if oxygen < o2_warn:
+            bucket["seconds_below_warn"] += span
+        if oxygen < o2_critical:
+            bucket["seconds_below_critical"] += span
+
+    for dip in live_dips:
+        index = bucket_index_for(dip.start_at)
+        if index is None:
+            continue
+        buckets[index]["stretch_count"] += 1
+
+    for bucket in buckets:
+        monitored = int(bucket["monitored_seconds"])
+        bucket["monitored_minutes"] = round(monitored / SECONDS_PER_MINUTE, 1)
+        bucket["seconds_below_warn_per_monitored_hour"] = round(
+            _seconds_per_monitored_hour(int(bucket["seconds_below_warn"]), monitored), 1
+        )
+        bucket["percent_monitored_below_warn"] = round(
+            _percent_of_monitored(int(bucket["seconds_below_warn"]), monitored), 2
+        )
+    return buckets
+
+
+def _empty_sleep_row(state_key: str) -> dict[str, Any]:
+    return {
+        "sleep_state": state_key,
+        "label": SLEEP_STATE_DISPLAY_LABELS.get(state_key, sleep_state_display_label(state_key)),
+        "monitored_seconds": 0,
+        "monitored_minutes": 0.0,
+        "seconds_below_warn": 0,
+        "seconds_below_warn_per_monitored_hour": 0.0,
+        "stretch_count": 0,
+        "longest_stretch_seconds": 0,
+        "lowest_oxygen": None,
+    }
+
+
+def build_sleep_state_breakdown(
+    *,
+    readings: list[OwletReading],
+    dips: list[RawOxygenDip],
+    o2_warn: int,
+) -> list[dict[str, Any]]:
+    rows = {key: _empty_sleep_row(key) for key in SLEEP_STATE_DISPLAY_ORDER}
+    for reading, span in _live_monitored_samples(readings):
+        state = None if reading.sleep_state is None else str(reading.sleep_state)
+        if state not in rows:
+            if state is None:
+                continue
+            rows[state] = _empty_sleep_row(state)
+        row = rows[state]
+        row["monitored_seconds"] += span
+        oxygen = float(reading.oxygen_saturation)  # type: ignore[arg-type]
+        if oxygen < o2_warn:
+            row["seconds_below_warn"] += span
+
+    for dip in live_second_level_dips(dips):
+        present_states = [
+            key for key, seconds in dip.sleep_state_seconds.items() if int(seconds) > 0
+        ]
+        if not present_states:
+            continue
+        for state in present_states:
+            if state not in rows:
+                rows[state] = _empty_sleep_row(state)
+            row = rows[state]
+            row["stretch_count"] += 1
+            row["longest_stretch_seconds"] = max(
+                int(row["longest_stretch_seconds"]), dip.duration_seconds
+            )
+            current_low = row["lowest_oxygen"]
+            row["lowest_oxygen"] = (
+                dip.lowest_oxygen if current_low is None else min(float(current_low), dip.lowest_oxygen)
+            )
+
+    ordered_keys = list(SLEEP_STATE_DISPLAY_ORDER) + [
+        key for key in rows if key not in SLEEP_STATE_DISPLAY_ORDER
+    ]
+    result: list[dict[str, Any]] = []
+    for key in ordered_keys:
+        row = rows[key]
+        monitored = int(row["monitored_seconds"])
+        row["monitored_minutes"] = round(monitored / SECONDS_PER_MINUTE, 1)
+        row["seconds_below_warn_per_monitored_hour"] = round(
+            _seconds_per_monitored_hour(int(row["seconds_below_warn"]), monitored), 1
+        )
+        result.append(row)
+    return result
+
+
+def build_episode_summary(dips: list[RawOxygenDip]) -> dict[str, Any]:
+    live = live_second_level_dips(dips)
+    episodes = group_stretches_into_episodes(live)
+    longest_stretch = max(live, key=lambda dip: dip.duration_seconds, default=None)
+    longest_episode = max(episodes, key=lambda episode: episode.seconds_below_warn, default=None)
+    lowest = min((dip.lowest_oxygen for dip in live), default=None)
+    recoveries = [dip.recovery_seconds for dip in live if dip.recovery_seconds is not None]
+    return {
+        "episode_count": len(episodes),
+        "stretch_count": len(live),
+        "longest_stretch_seconds": 0 if longest_stretch is None else longest_stretch.duration_seconds,
+        "longest_stretch_lowest_oxygen": None if longest_stretch is None else longest_stretch.lowest_oxygen,
+        "longest_episode_seconds": 0 if longest_episode is None else longest_episode.seconds_below_warn,
+        "lowest_oxygen": lowest,
+        "seconds_below_warn": sum(dip.duration_seconds for dip in live),
+        "seconds_below_critical": sum(dip.seconds_below_critical for dip in live),
+        "median_recovery_seconds": None if not recoveries else sorted(recoveries)[len(recoveries) // 2],
+        "longest_recovery_seconds": None if not recoveries else max(recoveries),
+        "episodes": [episode.to_dict() for episode in episodes],
+        "imported_stretch_count": sum(1 for dip in dips if dip.from_backfill),
+    }
+
+
+def build_executive_summary(
+    *,
+    readings: list[OwletReading],
+    dips: list[RawOxygenDip],
+    listed_dips: list[RawOxygenDip],
+    o2_warn: int,
+    o2_critical: int,
+    care_events: list[dict[str, Any]],
+    tz: tzinfo,
+    day_start: datetime | None,
+    day_end: datetime | None,
+    movement_source: str,
+) -> dict[str, Any]:
+    del listed_dips, movement_source
+    anchors, source = resolve_feed_anchors(
+        care_events=care_events,
+        day_start=day_start,
+        day_end=day_end,
+        tz=tz,
+    )
+    monitored_seconds = sum(span for _reading, span in _live_monitored_samples(readings))
+    return {
+        "episode_summary": build_episode_summary(dips),
+        "feed_anchor_source": source,
+        "feed_anchors": [_as_utc(moment).isoformat() for moment in anchors],
+        "feed_cycle": build_feed_cycle_breakdown(
+            readings=readings,
+            dips=dips,
+            feed_anchors=anchors,
+            o2_warn=o2_warn,
+            o2_critical=o2_critical,
+        ),
+        "sleep_states": build_sleep_state_breakdown(
+            readings=readings,
+            dips=dips,
+            o2_warn=o2_warn,
+        ),
+        "monitored_seconds": monitored_seconds,
+        "monitored_minutes": round(monitored_seconds / SECONDS_PER_MINUTE, 1),
+        "live_poll_interval_seconds": LIVE_POLL_INTERVAL_SECONDS,
+        "episode_recovery_gap_seconds": EPISODE_RECOVERY_GAP_SECONDS,
+    }

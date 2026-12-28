@@ -996,6 +996,16 @@ async def test_care_events_crud_and_tenancy(tmp_path):
         with_time = client.post(
             "/api/events", json={"kind": "Sock off", "at": "2026-07-12T18:30:00+00:00"}
         ).json()["event"]
+        feed = client.post(
+            "/api/events",
+            json={
+                "kind": "Feeding",
+                "at": "2026-07-12T19:05:00+00:00",
+                "method": "bottle",
+                "amount_ml": 90,
+                "note": "milk thickener",
+            },
+        ).json()["event"]
         listed = client.get("/api/events?hours=8760").json()["events"]
         bad = client.post("/api/events", json={"kind": ""})
         bad_time = client.post("/api/events", json={"kind": "Feed", "at": "not-a-time"})
@@ -1003,7 +1013,11 @@ async def test_care_events_crud_and_tenancy(tmp_path):
     assert created["kind"] == "O2 on"
     assert created["note"] == "starting flow"
     assert with_time["at"].startswith("2026-07-12T18:30:00")
-    assert {event["id"] for event in listed} >= {created["id"], with_time["id"]}
+    assert {event["id"] for event in listed} >= {created["id"], with_time["id"], feed["id"]}
+    assert feed["kind"] == "Feeding"
+    assert feed["amount_ml"] == 90
+    assert feed["note"] == "milk thickener"
+    assert feed["at"].startswith("2026-07-12T19:05:00")
     assert bad.status_code == 400
     assert bad_time.status_code == 400
 
@@ -1014,7 +1028,7 @@ async def test_care_events_crud_and_tenancy(tmp_path):
     with client_for(app, owner_session) as client:
         assert client.delete(f"/api/events/{created['id']}").json() == {"ok": True}
         remaining = client.get("/api/events?hours=8760").json()["events"]
-    assert [event["id"] for event in remaining] == [with_time["id"]]
+    assert {event["id"] for event in remaining} == {with_time["id"], feed["id"]}
 
 
 @pytest.mark.asyncio
