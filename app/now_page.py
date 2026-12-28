@@ -1451,7 +1451,8 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         </div>`).join('');
       openSheet('O₂ dips today', rows +
         `<p class="note">"Under" is the actual time below ${O2.warn}% — a momentary blip counts its seconds, not its whole 5-minute bucket. "Inspect" opens the raw data at that moment, including each individual dip to the second.</p>
-         <p class="note"><a class="report-download" href="/api/reports/oxygen-dips.pdf">Download yesterday's O₂ dip PDF</a></p>`);
+         <p class="note"><a class="report-download" href="/api/reports/oxygen-dips.pdf">Download yesterday's O₂ dip PDF</a>
+         · <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today">Download today's O₂ dip PDF</a></p>`);
     }
 
     // ---- supplemental O2 sheet: on/off with a flow setting --------------------
@@ -1963,7 +1964,10 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
           <a class="door card" href="/data"><b>The raw data →</b>
             <span>Full charts, tables, exports — every reading behind these numbers.</span></a>
         </div>
-        <a class="report-download" href="/api/reports/oxygen-dips.pdf">Download yesterday's O₂ dip PDF →</a>`;
+        <div class="report-downloads">
+          <a class="report-download" href="/api/reports/oxygen-dips.pdf">Download yesterday's O₂ dip PDF →</a>
+          <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today">Download today's O₂ dip PDF →</a>
+        </div>`;
       el('chipSleep').addEventListener('click', openSleepSheet);
       el('chipTemp').addEventListener('click', () => openMetricSheet('temp'));
       el('chipDips').addEventListener('click', dipsSheet);

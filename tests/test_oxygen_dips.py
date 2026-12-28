@@ -2,9 +2,11 @@ from datetime import UTC, datetime, timedelta
 
 from app.models import HISTORY_SOURCE, OwletReading
 from app.oxygen_dips import (
+    DIP_TRACE_PAD_SECONDS,
     LIVE_POLL_INTERVAL_SECONDS,
     MOVEMENT_AWAKE_THRESHOLD,
     build_dip_report,
+    dip_trace_window,
     find_raw_oxygen_dips,
     movement_value,
 )
@@ -150,6 +152,33 @@ def test_backfilled_history_is_flagged_and_uses_minute_samples():
     report = build_dip_report(rows, o2_warn=90)
     assert report["contains_backfill"] is True
     assert report["raw_dip_count"] == 1
+
+
+def test_dip_trace_window_pads_five_seconds_around_recovery():
+    rows = [
+        _reading(0, oxygen=97, movement=0),
+        _reading(5, oxygen=88, movement=0),
+        _reading(10, oxygen=87, movement=0),
+        _reading(15, oxygen=94, movement=0),
+    ]
+    dip = find_raw_oxygen_dips(rows, o2_warn=90)[0]
+    start, end = dip_trace_window(dip)
+    assert (dip.start_at - start).total_seconds() == DIP_TRACE_PAD_SECONDS
+    assert (end - dip.recovery_at).total_seconds() == DIP_TRACE_PAD_SECONDS
+    assert dip.peak_movement == 0
+
+
+def test_unresolved_dip_trace_window_uses_last_low_plus_pad():
+    rows = [
+        _reading(0, oxygen=97),
+        _reading(5, oxygen=88),
+        _reading(10, oxygen=86),
+    ]
+    dip = find_raw_oxygen_dips(rows, o2_warn=90)[0]
+    start, end = dip_trace_window(dip)
+    assert dip.status == "unresolved"
+    assert (end - dip.last_low_at).total_seconds() == DIP_TRACE_PAD_SECONDS
+    assert (dip.start_at - start).total_seconds() == DIP_TRACE_PAD_SECONDS
 
 
 def test_unresolved_dip_at_end_of_series():

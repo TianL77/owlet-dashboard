@@ -32,6 +32,11 @@ EVENT_MERGE_GAP_SECONDS = 5 * 60
 # Extra history loaded around a calendar day so a dip that starts before midnight
 # or recovers after it still has recovery / gap context.
 DAY_CONTEXT_PADDING = timedelta(minutes=30)
+# Per-dip PDF traces include this much time before start and after recovery.
+DIP_TRACE_PAD_SECONDS = LIVE_POLL_INTERVAL_SECONDS
+TODAY_DATE_TOKEN = "today"
+# Query end is exclusive; include the extraction second in today's partial window.
+EXTRACTION_END_SLACK = timedelta(seconds=1)
 MOVEMENT_SOURCE_RAW = "raw"
 MOVEMENT_SOURCE_BUCKET = "bucket"
 
@@ -340,6 +345,14 @@ def local_day_bounds(day: date | datetime, tz: tzinfo) -> tuple[datetime, dateti
     return start_local.astimezone(UTC), end_local.astimezone(UTC)
 
 
+def dip_trace_window(dip: RawOxygenDip) -> tuple[datetime, datetime]:
+    """Inclusive chart window: 5s before dip start through 5s after recovery or close."""
+    start = _as_utc(dip.start_at) - timedelta(seconds=DIP_TRACE_PAD_SECONDS)
+    close_at = dip.recovery_at if dip.recovery_at is not None else dip.last_low_at
+    end = _as_utc(close_at) + timedelta(seconds=DIP_TRACE_PAD_SECONDS)
+    return start, end
+
+
 def format_clock(moment: datetime | None, tz: tzinfo) -> str:
     if moment is None:
         return "—"
@@ -404,5 +417,6 @@ def build_dip_report(
         "contains_backfill": contains_backfill,
         "events": events,
         "dips": dips,
-        "readings": day_readings,
+        "readings": readings,
+        "day_readings": day_readings,
     }
