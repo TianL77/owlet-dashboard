@@ -366,6 +366,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       return `${h}:${m} ${ap}`;
     };
     const esc = text => String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const eventMarkLabel = event => (event.kind === 'Dip note' && event.note) ? event.note : event.kind;
     let pollSeconds = 5;
     let deviceName = 'your little one';
     const capitalized = s => s.charAt(0).toUpperCase() + s.slice(1);
@@ -587,6 +588,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       try {
         const data = await window.owletFetch('/api/events?hours=336&limit=2000').then(r => r.json());
         careEvents = (data.events || []).map(e => ({ ...e, x: Date.parse(e.at) }));
+        if (window.owletDipNotes) await window.owletDipNotes.load();
         computeO2();
         if (!gesture) renderCharts();
       } catch (error) { /* non-fatal */ }
@@ -707,7 +709,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       const clampX = x => Math.max(0, Math.min(w, x));
       const eventMarks = careEvents
         .filter(e => e.x >= dataStart && e.x <= dataEnd && e.kind !== 'O₂ on' && e.kind !== 'O₂ off')
-        .map(e => `<line class="evline" x1="${xOf(e.x).toFixed(2)}" x2="${xOf(e.x).toFixed(2)}" y1="0" y2="${h}"><title>${esc(e.kind)}</title></line>`
+        .map(e => `<line class="evline" x1="${xOf(e.x).toFixed(2)}" x2="${xOf(e.x).toFixed(2)}" y1="0" y2="${h}"><title>${esc(eventMarkLabel(e))}</title></line>`
           + `<circle class="evflag" cx="${xOf(e.x).toFixed(2)}" cy="3" r="2"/>`)
         .join('');
       const pts = downsample(points[key].filter(p => p.x >= dataStart && p.x <= dataEnd));
@@ -779,7 +781,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       const clampX = x => Math.max(0, Math.min(w, x));
       const eventMarks = careEvents
         .filter(e => e.x >= dataStart && e.x <= dataEnd && e.kind !== 'O₂ on' && e.kind !== 'O₂ off')
-        .map(e => `<line class="evline" x1="${xOf(e.x).toFixed(2)}" x2="${xOf(e.x).toFixed(2)}" y1="0" y2="${h}"><title>${esc(e.kind)}</title></line>`
+        .map(e => `<line class="evline" x1="${xOf(e.x).toFixed(2)}" x2="${xOf(e.x).toFixed(2)}" y1="0" y2="${h}"><title>${esc(eventMarkLabel(e))}</title></line>`
           + `<circle class="evflag" cx="${xOf(e.x).toFixed(2)}" cy="3" r="2"/>`)
         .join('');
       const o2Overlay = '';
@@ -950,9 +952,12 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
     function inspectAtTime(t, frac) {
       const nearEvent = careEvents.find(e => Math.abs(e.x - t) <= 3 * 60 * 1000
         && e.kind !== 'O₂ on' && e.kind !== 'O₂ off');
+      const nearLabel = nearEvent
+        ? (nearEvent.kind === 'Dip note' && nearEvent.note ? nearEvent.note : nearEvent.kind)
+        : '';
       const when = `at ${fmtClock(new Date(t))}`
         + (onO2At(t) ? ' · on O₂' : '')
-        + (nearEvent ? ` · ⚑ ${esc(nearEvent.kind)}` : '');
+        + (nearEvent ? ` · ⚑ ${esc(nearLabel)}` : '');
       const gap = gapAt(t);
       const gapLabel = gap ? gap.label : 'no reading';
       HERO_KEYS.forEach(key => {
@@ -1448,23 +1453,135 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         } else if (current) { dips.push(current); current = null; }
       });
       if (current) dips.push(current);
-      if (!dips.length) return openSheet('O₂ dips today', `<p class="note">No dips below ${O2.warn}% today. 🎉</p>`);
       const underText = d => d.lowSec < 50
         ? `~${Math.max(5, Math.round(d.lowSec / 5) * 5)}s under`
         : `${fmtDur(d.lowSec)} under`;
-      const rows = dips.map(d =>
-        `<div class="row">
-          <span>${fmtClock(d.start)}</span>
-          <span class="mut">${underText(d)}</span>
-          <b style="color:${d.min < O2.critical ? 'var(--bad)' : 'var(--warn)'}">low ${Math.round(d.min)}%</b>
-          <a href="${window.owletShareHref ? window.owletShareHref('/data?focus=' + encodeURIComponent(new Date(d.minAt.getTime() + 150000).toISOString()) + '&span=45&label=' + encodeURIComponent('Dip to ' + Math.round(d.min) + '%')) : '/data?focus=' + encodeURIComponent(new Date(d.minAt.getTime() + 150000).toISOString()) + '&span=45&label=' + encodeURIComponent('Dip to ' + Math.round(d.min) + '%')}">inspect →</a>
-        </div>`).join('');
-      openSheet('O₂ dips today', rows +
-        `<p class="note">"Under" is the actual time below ${O2.warn}% — a momentary blip counts its seconds, not its whole 5-minute bucket. "Inspect" opens the raw data at that moment, including each individual dip to the second.</p>
+      const notesApi = window.owletDipNotes;
+      const noteEvents = (notesApi && notesApi.cache()) || careEvents;
+      const windows = dips.map(d => ({
+        start: d.start.getTime(),
+        end: d.end.getTime() + 5 * 60 * 1000
+      }));
+      const assigned = notesApi && notesApi.assign
+        ? notesApi.assign(noteEvents, windows)
+        : { attached: dips.map(() => []), unmatched: notesApi ? notesApi.unmatched(noteEvents, windows) : [] };
+      const rows = dips.map((d, index) => {
+        const notes = assigned.attached[index] || [];
+        const prefix = 'today-dip-' + index;
+        const inspect = window.owletShareHref
+          ? window.owletShareHref('/data?focus=' + encodeURIComponent(new Date(d.minAt.getTime() + 150000).toISOString()) + '&span=45&label=' + encodeURIComponent('Dip to ' + Math.round(d.min) + '%'))
+          : '/data?focus=' + encodeURIComponent(new Date(d.minAt.getTime() + 150000).toISOString()) + '&span=45&label=' + encodeURIComponent('Dip to ' + Math.round(d.min) + '%');
+        return `<div class="dip-note-row">
+          <div class="row">
+            <span>${fmtClock(d.start)}</span>
+            <span class="mut">${underText(d)}</span>
+            <b style="color:${d.min < O2.critical ? 'var(--bad)' : 'var(--warn)'}">low ${Math.round(d.min)}%</b>
+            <a href="${inspect}">inspect →</a>
+          </div>
+          ${notesApi ? notesApi.listHtml(notes, prefix) : ''}
+        </div>`;
+      }).join('');
+      const todayStart = today.start.getTime();
+      const todayEnd = todayStart + 24 * 60 * 60 * 1000;
+      const unmatched = (assigned.unmatched || []).filter(note => {
+        const at = Date.parse(note.at);
+        return Number.isFinite(at) && at >= todayStart && at < todayEnd;
+      });
+      const unmatchedHtml = unmatched.length
+        ? '<h3 class="section-title" style="margin-top:16px">Other notes today</h3>'
+          + unmatched.map(note => {
+            const actions = SHARE_MODE || !notesApi ? ''
+              : `<span class="dip-note-actions"><button type="button" data-note-edit="${note.id}">Edit</button>`
+                + `<button type="button" data-note-delete="${note.id}">Delete</button></span>`;
+            return `<div class="dip-note"><span>${fmtClock(new Date(note.at))} · ${esc(note.note || '')}</span>${actions}</div>`;
+          }).join('')
+        : '';
+      const empty = dips.length ? '' : `<p class="note">No dips below ${O2.warn}% today. 🎉</p>`;
+      const general = SHARE_MODE || !notesApi ? ''
+        : `<div class="dip-note-actions"><button type="button" data-note-open="today-now">Add note at this time</button></div>`;
+      openSheet('O₂ dips today', empty + rows + unmatchedHtml + general +
+        `<p class="note">"Under" is the actual time below ${O2.warn}% — a momentary blip counts its seconds, not its whole 5-minute bucket. "Inspect" opens the raw data at that moment, including each individual dip to the second. Notes stay attached to a clock time, so they still match if dip detection later changes.</p>
          <p class="note"><a class="report-download" href="/api/reports/oxygen-dips.pdf">Download yesterday's O₂ dip PDF</a>
          · <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today">Download today's O₂ dip PDF</a>
          · <a class="report-download" href="/api/reports/oxygen-dips.pdf?min_duration_seconds=45">Summary PDF (≥45s) · yesterday</a>
          · <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today&amp;min_duration_seconds=45">Summary PDF (≥45s) · today</a></p>`);
+      sheetRerender = dipsSheet;
+      bindDipNoteSheet(dips);
+    }
+
+    function bindDipNoteSheet(dips) {
+      if (SHARE_MODE) return;
+      const body = el('sheetBody');
+      body.onclick = async event => {
+        const notesApi = window.owletDipNotes;
+        if (!notesApi) return;
+        const openBtn = event.target.closest && event.target.closest('[data-note-open]');
+        if (openBtn) {
+          const prefix = openBtn.getAttribute('data-note-open');
+          let at = new Date();
+          let start = '';
+          let end = '';
+          const match = /^today-dip-(\d+)$/.exec(prefix || '');
+          if (match && dips[Number(match[1])]) {
+            const dip = dips[Number(match[1])];
+            at = dip.minAt || dip.start;
+            start = dip.start.toISOString();
+            end = new Date(dip.end.getTime() + 5 * 60 * 1000).toISOString();
+          }
+          if (notesApi.openForm) notesApi.openForm(openBtn, notesApi.formHtml(prefix, at.toISOString(), start, end, null));
+          else {
+            openBtn.insertAdjacentHTML('afterend', notesApi.formHtml(prefix, at.toISOString(), start, end, null));
+            const field = body.querySelector('textarea');
+            if (field) field.focus();
+          }
+          return;
+        }
+        const chip = event.target.closest && event.target.closest('[data-note-chip]');
+        if (chip) {
+          const area = chip.closest('form') && chip.closest('form').querySelector('textarea');
+          if (area) area.value = chip.getAttribute('data-note-chip') || '';
+          return;
+        }
+        const editBtn = event.target.closest && event.target.closest('[data-note-edit]');
+        if (editBtn) {
+          const note = (notesApi.cache() || []).find(item => String(item.id) === String(editBtn.getAttribute('data-note-edit')));
+          if (note) {
+            editBtn.closest('.dip-note').insertAdjacentHTML('afterend', notesApi.formHtml('edit', note.at, note.dip_start_at || '', note.dip_end_at || '', note));
+            const field = body.querySelector('form[data-note-id] textarea');
+            if (field) field.focus();
+          }
+          return;
+        }
+        const deleteBtn = event.target.closest && event.target.closest('[data-note-delete]');
+        if (deleteBtn) {
+          await window.owletFetch('/api/events/' + deleteBtn.getAttribute('data-note-delete'), { method: 'DELETE' });
+          await loadEvents();
+          if (window.owletDipNotes) await window.owletDipNotes.load();
+          dipsSheet();
+        }
+      };
+      body.onsubmit = async event => {
+        const form = event.target.closest && event.target.closest('form[data-note-form]');
+        if (!form) return;
+        event.preventDefault();
+        const text = (form.querySelector('textarea').value || '').trim();
+        if (!text) return;
+        const id = form.getAttribute('data-note-id');
+        const payload = {
+          kind: 'Dip note',
+          note: text,
+          at: form.getAttribute('data-note-at') || new Date().toISOString(),
+          dip_start_at: form.getAttribute('data-dip-start') || null,
+          dip_end_at: form.getAttribute('data-dip-end') || null
+        };
+        const response = id
+          ? await window.owletFetch('/api/events/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: text }) })
+          : await window.owletFetch('/api/events', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+        if (!response.ok) { alert('Could not save the note — try again.'); return; }
+        await loadEvents();
+        if (window.owletDipNotes) await window.owletDipNotes.load();
+        dipsSheet();
+      };
     }
 
     // ---- supplemental O2 sheet: on/off with a flow setting --------------------

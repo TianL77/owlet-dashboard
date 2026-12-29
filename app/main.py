@@ -38,6 +38,16 @@ from app.auth_store import AuthStore
 from app.config import Settings
 from app.dashboard import render_dashboard
 from app.demo import DESKTOP_ORIGIN, DesktopSampleHost
+from app.dip_notes import (
+    CARE_EVENT_DIP_NOTE_KIND,
+    DIP_NOTE_COOLDOWN_MAX_SECONDS,
+    DIP_NOTE_COOLDOWN_MIN_SECONDS,
+    DIP_NOTE_MIN_DURATION_MAX_SECONDS,
+    DIP_NOTE_MIN_DURATION_MIN_SECONDS,
+    NOTE_MATCH_TOLERANCE_SECONDS,
+    NOTE_MAX_CHARS,
+    attach_notes_to_dip_dicts,
+)
 from app.mini_page import mini_page
 from app.night_page import render_night_page
 from app.now_page import render_now_page
@@ -64,7 +74,7 @@ from app.oxygen_dips import (
 from app.poller import Poller, create_account_poller, create_owlet_poller, history_for_client
 from app.push import PushService, is_allowed_endpoint
 from app.push_store import (
-    PUSH_ALL_CATEGORIES, PUSH_BASE_POWER, PUSH_BATTERY, PUSH_MONITORING, PUSH_OXYGEN, PushStore,
+    PUSH_ALL_CATEGORIES, PUSH_BASE_POWER, PUSH_BATTERY, PUSH_DIP_NOTE, PUSH_MONITORING, PUSH_OXYGEN, PushStore,
 )
 from app.pwa import MANIFEST, SERVICE_WORKER_JS
 from app.quality import is_offline_reading
@@ -1314,14 +1324,13 @@ def create_app(
         )
         return [_reading_response(row) for row in rows]
 
-    @app.get("/api/oxygen-dips/window")
-    async def oxygen_dips_window(
-        around: str = Query(min_length=10),
-        span: int = Query(default=45, ge=5, le=24 * 60),
-        account: int | None = Query(default=None, ge=1),
-        user: dict = Depends(require_user),
-    ):
-        """Individual raw O2 dips around a moment, for the focus inspection view."""
+    async def _oxygen_dips_window_payload(
+        *,
+        around: str,
+        span: int,
+        ids: list[int],
+        prefs: dict,
+    ) -> dict:
         try:
             center = datetime.fromisoformat(around.replace("Z", "+00:00"))
         except ValueError as exc:
@@ -1333,8 +1342,6 @@ def create_app(
             window_start, window_end = center - half, center + half
         except OverflowError as exc:
             raise HTTPException(status_code=400, detail="Invalid timestamp") from exc
-        ids = await _scope(user, account)
-        prefs = await _prefs_for(user, ids)
         o2_warn, o2_critical = resolve_o2_thresholds(prefs)
         rows = await store.get_readings_window(
             start=window_start,
@@ -1359,13 +1366,37 @@ def create_app(
                 dip, rows, movement_source=movement_source
             )
             dip_payloads.append(payload)
+        note_pad = timedelta(seconds=NOTE_MATCH_TOLERANCE_SECONDS)
+        care_events = await store.get_care_events(
+            hours=None,
+            limit=2000,
+            account_ids=ids,
+            start=window_start - note_pad,
+            end=window_end + note_pad,
+        )
+        annotated, unmatched = attach_notes_to_dip_dicts(dip_payloads, care_events)
         return {
             "o2_warn": o2_warn,
             "o2_critical": o2_critical,
             "movement_artifact_threshold": MOVEMENT_ARTIFACT_THRESHOLD,
-            "dips": dip_payloads,
+            "dips": annotated,
             "events": [event.to_dict() for event in events],
+            "unmatched_notes": unmatched,
         }
+
+    @app.get("/api/oxygen-dips/window")
+    async def oxygen_dips_window(
+        around: str = Query(min_length=10),
+        span: int = Query(default=45, ge=5, le=24 * 60),
+        account: int | None = Query(default=None, ge=1),
+        user: dict = Depends(require_user),
+    ):
+        """Individual raw O2 dips around a moment, for the focus inspection view."""
+        ids = await _scope(user, account)
+        prefs = await _prefs_for(user, ids)
+        return await _oxygen_dips_window_payload(
+            around=around, span=span, ids=ids, prefs=prefs
+        )
 
     @app.get("/share/{token}/api/oxygen-dips/window")
     async def shared_oxygen_dips_window(
@@ -1375,50 +1406,11 @@ def create_app(
         account: int | None = Query(default=None, ge=1),
     ):
         _require_share_token(token, settings)
-        try:
-            center = datetime.fromisoformat(around.replace("Z", "+00:00"))
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="Invalid timestamp") from exc
-        if center.tzinfo is None:
-            center = center.replace(tzinfo=timezone.utc)
-        half = timedelta(minutes=span / 2)
-        try:
-            window_start, window_end = center - half, center + half
-        except OverflowError as exc:
-            raise HTTPException(status_code=400, detail="Invalid timestamp") from exc
         ids = await _share_scope(account)
         prefs = await _prefs_for_ids(ids)
-        o2_warn, o2_critical = resolve_o2_thresholds(prefs)
-        rows = await store.get_readings_window(
-            start=window_start,
-            end=window_end,
-            account_ids=ids,
+        return await _oxygen_dips_window_payload(
+            around=around, span=span, ids=ids, prefs=prefs
         )
-        movement_source = movement_source_from_prefs(prefs)
-        dips = dips_overlapping_window(
-            find_raw_oxygen_dips(
-                rows,
-                o2_warn=o2_warn,
-                movement_source=movement_source,
-            ),
-            window_start,
-            window_end,
-        )
-        events = group_dips_into_events(dips)
-        dip_payloads = []
-        for dip in dips:
-            payload = dip.to_dict()
-            payload["samples"] = dip_trace_samples(
-                dip, rows, movement_source=movement_source
-            )
-            dip_payloads.append(payload)
-        return {
-            "o2_warn": o2_warn,
-            "o2_critical": o2_critical,
-            "movement_artifact_threshold": MOVEMENT_ARTIFACT_THRESHOLD,
-            "dips": dip_payloads,
-            "events": [event.to_dict() for event in events],
-        }
 
     async def _oxygen_dips_pdf_response(
         *,
@@ -1468,7 +1460,7 @@ def create_app(
             limit=2000,
             account_ids=ids,
             start=day_start - timedelta(minutes=FEED_CYCLE_WINDOW_MINUTES),
-            end=report_day_end,
+            end=report_day_end + timedelta(seconds=NOTE_MATCH_TOLERANCE_SECONDS),
         )
         report = build_dip_report(
             rows,
@@ -1572,6 +1564,7 @@ def create_app(
     push_categories = {
         "battery": PUSH_BATTERY, "base_power": PUSH_BASE_POWER,
         "oxygen": PUSH_OXYGEN, "monitoring": PUSH_MONITORING,
+        "dip_note": PUSH_DIP_NOTE,
     }
 
     def _push_preferences(mask: int) -> dict[str, bool]:
@@ -1696,7 +1689,7 @@ def create_app(
         if not kind or len(kind) > 60:
             raise HTTPException(status_code=400, detail="kind is required (max 60 chars)")
         at = payload.get("at")
-        note = str(payload.get("note") or "")[:500]
+        note = str(payload.get("note") or "")[:NOTE_MAX_CHARS]
         method = str(payload.get("method") or "").strip()
         if method not in ("", "bottle", "nursing", "solids"):
             method = ""
@@ -1721,6 +1714,10 @@ def create_app(
         ids = await _scope(user, requested)
         if not ids:
             raise HTTPException(status_code=400, detail="Link an Owlet account first")
+        dip_start_at = payload.get("dip_start_at")
+        dip_end_at = payload.get("dip_end_at")
+        if kind == CARE_EVENT_DIP_NOTE_KIND and not note.strip():
+            raise HTTPException(status_code=400, detail="note is required")
         try:
             event = await store.create_care_event(
                 account_id=ids[0],
@@ -1730,9 +1727,43 @@ def create_app(
                 method=method,
                 amount_ml=amount_ml,
                 duration_min=duration_min,
+                dip_start_at=dip_start_at if isinstance(dip_start_at, str) else None,
+                dip_end_at=dip_end_at if isinstance(dip_end_at, str) else None,
             )
         except (ValueError, OverflowError) as exc:   # Overflow: a moment UTC cannot hold
             raise HTTPException(status_code=400, detail="Invalid timestamp") from exc
+        return {"event": event}
+
+    @app.patch("/api/events/{event_id}")
+    async def update_care_event(
+        event_id: int = Path(ge=1),
+        payload: dict[str, object] = JSON_BODY,
+        user: dict = Depends(require_user),
+    ):
+        ids = await _scope(user, None)
+        existing = await store.get_care_event(event_id, account_ids=ids)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Event not found")
+        note = payload.get("note")
+        at = payload.get("at")
+        dip_start_at = payload.get("dip_start_at")
+        dip_end_at = payload.get("dip_end_at")
+        next_note = None if note is None else str(note)[:NOTE_MAX_CHARS]
+        if existing.get("kind") == CARE_EVENT_DIP_NOTE_KIND and next_note is not None and not next_note.strip():
+            raise HTTPException(status_code=400, detail="note is required")
+        try:
+            event = await store.update_care_event(
+                event_id,
+                account_ids=ids,
+                at=at if isinstance(at, str) and at else None,
+                note=next_note,
+                dip_start_at=dip_start_at if isinstance(dip_start_at, str) else None,
+                dip_end_at=dip_end_at if isinstance(dip_end_at, str) else None,
+            )
+        except (ValueError, OverflowError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid timestamp") from exc
+        if event is None:
+            raise HTTPException(status_code=404, detail="Event not found")
         return {"event": event}
 
     @app.delete("/api/events/{event_id}")
@@ -1968,6 +1999,26 @@ def _public_dashboard_preferences_patch(value: object) -> dict[str, object] | No
         raw_offset = value.get("tz_offset_minutes")
         if isinstance(raw_offset, (int, float)) and -840 <= int(raw_offset) <= 840:
             allowed["tz_offset_minutes"] = int(raw_offset)
+    if isinstance(value.get("dip_note_push_enabled"), bool):
+        allowed["dip_note_push_enabled"] = bool(value.get("dip_note_push_enabled"))
+    if "dip_note_min_duration_seconds" in value:
+        raw_duration = value.get("dip_note_min_duration_seconds")
+        if (
+            isinstance(raw_duration, (int, float))
+            and DIP_NOTE_MIN_DURATION_MIN_SECONDS
+            <= int(raw_duration)
+            <= DIP_NOTE_MIN_DURATION_MAX_SECONDS
+        ):
+            allowed["dip_note_min_duration_seconds"] = int(raw_duration)
+    if "dip_note_cooldown_seconds" in value:
+        raw_cooldown = value.get("dip_note_cooldown_seconds")
+        if (
+            isinstance(raw_cooldown, (int, float))
+            and DIP_NOTE_COOLDOWN_MIN_SECONDS
+            <= int(raw_cooldown)
+            <= DIP_NOTE_COOLDOWN_MAX_SECONDS
+        ):
+            allowed["dip_note_cooldown_seconds"] = int(raw_cooldown)
     if "timezone" in value:
         raw_tz = value.get("timezone")
         if raw_tz in (None, "", "auto"):

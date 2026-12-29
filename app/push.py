@@ -5,8 +5,11 @@ Deliberately separate from collection: the poller hands freshly stored events to
 worker task does the slow network part. A dead push service, a full queue, or a
 bad subscription can therefore never delay or fail a reading write.
 
-Only events in ``PUSH_EVENTS`` are announced, with fixed generic text — no
-names, measurements, or serial numbers ever leave the server in a push.
+Most events in ``PUSH_EVENTS`` are announced with fixed generic text — no
+names, measurements, or serial numbers. Dip annotation prompts are the
+exception: they include the stretch clock, lowest O2 and duration so a parent
+can add a note, and they are labelled as an annotation prompt rather than an
+alarm.
 
 A push is best effort: it can arrive late or not at all (no connectivity, a
 Focus mode, the push service itself), so it complements the Owlet app and Base
@@ -28,7 +31,22 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
-from app.push_store import PUSH_BASE_POWER, PUSH_BATTERY, PUSH_MONITORING, PUSH_OXYGEN, PushStore
+from app.dip_notes import (
+    DIP_NOTE_COOLDOWN_DEFAULT_SECONDS,
+    DIP_NOTE_PUSH_ACTION,
+    DIP_NOTE_PUSH_ACTION_TITLE,
+    DIP_NOTE_PUSH_EVENT,
+    DIP_NOTE_PUSH_TITLE,
+    DIP_NOTE_UPDATE_MIN_SECONDS,
+)
+from app.push_store import (
+    PUSH_BASE_POWER,
+    PUSH_BATTERY,
+    PUSH_DIP_NOTE,
+    PUSH_MONITORING,
+    PUSH_OXYGEN,
+    PushStore,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +67,7 @@ EVENT_CATEGORY = {
     "low_oxygen": PUSH_OXYGEN,
     "critical_oxygen": PUSH_OXYGEN,
     "monitoring_interrupted": PUSH_MONITORING,
+    DIP_NOTE_PUSH_EVENT: PUSH_DIP_NOTE,
 }
 INTERRUPTION_EVENTS = frozenset({"sock_off", "sock_disconnected"})
 OXYGEN_COOLDOWN_SECONDS = 2 * 60
@@ -100,6 +119,12 @@ class _Job:
     device_serial: str
     event_type: str
     recorded_at: str
+    title: str = ""
+    body: str = ""
+    tag: str = ""
+    url: str = ""
+    update: bool = False
+    cooldown_seconds: float = 0
 
 
 def is_allowed_endpoint(endpoint: str) -> bool:
@@ -269,7 +294,19 @@ class PushService:
                     continue
                 if (event.device_serial, SUPERSEDED_BY.get(event_type)) in started:
                     continue
-                job = _Job(int(account_id), event.device_serial, event_type, event.recorded_at)
+                details = getattr(event, "details", None) or {}
+                job = _Job(
+                    int(account_id),
+                    event.device_serial,
+                    event_type,
+                    event.recorded_at,
+                    title=str(details.get("title") or getattr(event, "title", "") or ""),
+                    body=str(details.get("body") or getattr(event, "message", "") or ""),
+                    tag=str(details.get("tag") or ""),
+                    url=str(details.get("url") or ""),
+                    update=bool(details.get("update")),
+                    cooldown_seconds=float(details.get("cooldown_seconds") or 0),
+                )
                 try:
                     self._queue.put_nowait(job)
                 except asyncio.QueueFull:
@@ -310,7 +347,8 @@ class PushService:
         return -FUTURE_TOLERANCE_SECONDS <= age <= MAX_EVENT_AGE_SECONDS
 
     async def _deliver(self, job: _Job) -> None:
-        if not self.available or job.event_type not in PUSH_EVENTS:
+        dip_note = job.event_type == DIP_NOTE_PUSH_EVENT
+        if not self.available or (job.event_type not in PUSH_EVENTS and not dip_note):
             return
         if not self._is_current(job.recorded_at):
             return
@@ -331,6 +369,17 @@ class PushService:
             cooldown_key, cooldown = "oxygen", OXYGEN_COOLDOWN_SECONDS
         elif category == PUSH_MONITORING:
             cooldown = INTERRUPTION_COOLDOWN_SECONDS
+        elif dip_note:
+            cooldown_key = (
+                f"{DIP_NOTE_PUSH_EVENT}:update:{job.tag}"
+                if job.update
+                else DIP_NOTE_PUSH_EVENT
+            )
+            cooldown = (
+                DIP_NOTE_UPDATE_MIN_SECONDS
+                if job.update
+                else (job.cooldown_seconds or DIP_NOTE_COOLDOWN_DEFAULT_SECONDS)
+            )
         if not await self.store.claim_delivery(
             job.account_id,
             job.device_serial,
@@ -339,7 +388,16 @@ class PushService:
             cooldown_seconds=cooldown,
         ):
             return
-        payload = _payload(PUSH_EVENTS[job.event_type], tag=f"owlet-{job.event_type}")
+        if dip_note:
+            payload = _payload(
+                job.body or "Annotation prompt, not an alarm. Tap to add a note.",
+                tag=job.tag or f"owlet-{DIP_NOTE_PUSH_EVENT}",
+                title=job.title or DIP_NOTE_PUSH_TITLE,
+                url=job.url,
+                actions=[{"action": DIP_NOTE_PUSH_ACTION, "title": DIP_NOTE_PUSH_ACTION_TITLE}],
+            )
+        else:
+            payload = _payload(PUSH_EVENTS[job.event_type], tag=f"owlet-{job.event_type}")
         for subscription in subscriptions:
             await self._send(
                 subscription, payload, policy=(job.account_id, category), interruption=interruption,
@@ -393,5 +451,17 @@ class PushService:
         return "failed"
 
 
-def _payload(body: str, *, tag: str) -> str:
-    return json.dumps({"title": PUSH_TITLE, "body": body, "tag": tag})
+def _payload(
+    body: str,
+    *,
+    tag: str,
+    title: str = PUSH_TITLE,
+    url: str = "",
+    actions: list[dict[str, str]] | None = None,
+) -> str:
+    payload: dict[str, Any] = {"title": title, "body": body, "tag": tag}
+    if url:
+        payload["url"] = url
+    if actions:
+        payload["actions"] = actions
+    return json.dumps(payload)

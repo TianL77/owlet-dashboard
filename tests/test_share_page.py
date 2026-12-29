@@ -36,7 +36,10 @@ SHARE_GET_APIS = (
 )
 WRITE_PATHS = (
     ("POST", "/api/events"),
+    ("PATCH", "/api/events/1"),
     ("DELETE", "/api/events/1"),
+    ("POST", "/api/push/preferences"),
+    ("POST", "/api/push/unsubscribe"),
     ("POST", "/api/oxygen-challenges"),
     ("PATCH", "/api/oxygen-challenges/1"),
     ("DELETE", "/api/oxygen-challenges/1"),

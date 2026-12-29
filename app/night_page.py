@@ -51,7 +51,9 @@ NIGHT_HEAD = """<style>
       margin-right: 6px; vertical-align: -1px; }
     .events { display: grid; gap: 10px; margin-bottom: 34px; }
     .event { display: flex; align-items: baseline; gap: 14px; padding: 14px 18px;
-      font-size: 14px; }
+      font-size: 14px; flex-wrap: wrap; }
+    .event .dip-note-list, .event .dip-note-actions, .event .dip-note-form,
+    .event .night-note { flex: 1 0 100%; }
     .event time { color: var(--dim); font-variant-numeric: tabular-nums; flex: 0 0 76px; }
     .event .depth { margin-left: auto; color: var(--bad); font-weight: 600;
       font-variant-numeric: tabular-nums; }
@@ -98,8 +100,10 @@ NIGHT_SCRIPTS = """<script>
     // Oxygen severity tiers from the account's settings (defaults until loaded).
     let O2 = window.owletO2(null);
     let rollups = [];
+    let careEvents = [];
     let deviceName = 'your little one';
     let nightOffset = 0; // 0 = most recent night
+    const SHARE_MODE = !!window.OWLET_SHARE_MODE;
 
     const el = id => document.getElementById(id);
     const pad = n => String(n).padStart(2, '0');
@@ -304,25 +308,55 @@ NIGHT_SCRIPTS = """<script>
     }
 
     function renderEvents(dips) {
-      if (!dips.length) {
-        return `<section><h2 class="section-title">Oxygen events</h2><div class="events">
-          <div class="event card fine"><span class="tick">✓</span>No dips below ${O2.warn}% — nothing to review.</div>
-        </div>
-        <p class="week-note">Open a dip to see each raw recovery to the second, with movement on the same timeline.</p></section>`;
-      }
-      const items = dips.map(dip => {
+      const notesApi = window.owletDipNotes;
+      const escape = window.owletEscapeHtml || (text => String(text));
+      const windows = dips.map(dip => ({
+        start: dip.start.getTime(),
+        end: dip.end.getTime() + BUCKET_SEC * 1000
+      }));
+      const noteEvents = (notesApi && notesApi.cache && notesApi.cache().length)
+        ? notesApi.cache()
+        : careEvents;
+      const assigned = notesApi && notesApi.assign
+        ? notesApi.assign(noteEvents, windows)
+        : { attached: dips.map(() => []), unmatched: [] };
+      const items = dips.map((dip, index) => {
         // center on the run's lowest bucket — the focus modal marks this moment
         const focus = new Date(dip.minAt.getTime() + BUCKET_SEC * 500).toISOString();
         const label = encodeURIComponent(`Dip to ${Math.round(dip.min)}%`);
         const inspectHref = (window.owletShareHref || (href => href))(`/data?focus=${encodeURIComponent(focus)}&span=45&label=${label}`);
-        return `<a class="event card" href="${inspectHref}"
-          title="Open the raw trace around this dip" style="text-decoration:none;color:inherit">
+        const notes = assigned.attached[index] || [];
+        const prefix = 'night-dip-' + index;
+        const noteHtml = notesApi ? notesApi.listHtml(notes, prefix)
+          : notes.map(note => `<span class="night-note">${escape(note.note || '')}</span>`).join('');
+        return `<div class="event card">
+        <a href="${inspectHref}" title="Open the raw trace around this dip" style="text-decoration:none;color:inherit">
         <time>${fmtClock(dip.start)}</time>
         <span>${dipDepthText(dip)}</span>
-        <span class="depth">↓ ${Math.round(dip.min)}% →</span></a>`;
+        <span class="depth">↓ ${Math.round(dip.min)}% →</span></a>
+        ${noteHtml}</div>`;
       }).join('');
-      return `<section><h2 class="section-title">Oxygen events</h2><div class="events">${items}</div>
-        <p class="week-note">These rows still group neighbouring 5-minute buckets. Open a dip to see each individual raw recovery to the second.</p></section>`;
+      const win = nightWindow(nightOffset);
+      const unmatched = (assigned.unmatched || []).filter(note => {
+        const at = Date.parse(note.at);
+        return at >= win.start.getTime() && at < win.end.getTime();
+      });
+      const unmatchedHtml = unmatched.length
+        ? `<section><h2 class="section-title">Care notes</h2>${unmatched.map(note => {
+            const actions = SHARE_MODE || !notesApi ? ''
+              : `<span class="dip-note-actions"><button type="button" data-note-edit="${note.id}">Edit</button>`
+                + `<button type="button" data-note-delete="${note.id}">Delete</button></span>`;
+            return `<div class="event card"><time>${fmtClock(new Date(note.at))}</time><span>${escape(note.note || '')}</span>${actions}</div>`;
+          }).join('')}</section>`
+        : '';
+      const empty = dips.length ? ''
+        : `<div class="event card fine"><span class="tick">✓</span>No dips below ${O2.warn}% — nothing to review.</div>`;
+      const general = SHARE_MODE || !notesApi ? ''
+        : `<div class="dip-note-actions"><button type="button" data-note-open="night-now">Add note at this time</button></div>`;
+      return `<section><h2 class="section-title">Oxygen events</h2><div class="events">${empty}${items}</div>
+        ${general}
+        <p class="week-note">These rows still group neighbouring 5-minute buckets. Open a dip to see each individual raw recovery to the second.</p></section>`
+        + unmatchedHtml;
     }
 
     function renderWeek() {
@@ -407,11 +441,14 @@ NIGHT_SCRIPTS = """<script>
 
     async function boot() {
       try {
-        const [rollupData, accounts] = await Promise.all([
+        const [rollupData, accounts, eventData] = await Promise.all([
           window.owletFetch('/api/rollups?bucket=5m&hours=336&limit=100000').then(r => r.json()),
-          window.owletFetch('/api/accounts').then(r => r.json())
+          window.owletFetch('/api/accounts').then(r => r.json()),
+          window.owletFetch('/api/events?hours=336&limit=2000').then(r => r.json()).catch(() => ({ events: [] }))
         ]);
         rollups = rollupData.rollups || [];
+        careEvents = eventData.events || [];
+        if (window.owletDipNotes) await window.owletDipNotes.load();
         const account = window.owletSelectedFrom(accounts.accounts || []);
         const prefs = (account && account.dashboard_preferences) || {};
         if (prefs.baby_name) deviceName = window.owletEscapeHtml(prefs.baby_name);
@@ -422,6 +459,83 @@ NIGHT_SCRIPTS = """<script>
         return;
       }
       render();
+      el('content').addEventListener('click', async event => {
+        if (SHARE_MODE) return;
+        const notesApi = window.owletDipNotes;
+        if (!notesApi) return;
+        const openBtn = event.target.closest && event.target.closest('[data-note-open]');
+        if (openBtn) {
+          event.preventDefault();
+          const prefix = openBtn.getAttribute('data-note-open');
+          const win = nightWindow(nightOffset);
+          const dips = dipEvents(bucketsIn(win));
+          let at = new Date();
+          let start = '';
+          let end = '';
+          const match = /^night-dip-(\d+)$/.exec(prefix || '');
+          if (match && dips[Number(match[1])]) {
+            const dip = dips[Number(match[1])];
+            at = dip.minAt || dip.start;
+            start = dip.start.toISOString();
+            end = new Date(dip.end.getTime() + BUCKET_SEC * 1000).toISOString();
+          }
+          if (notesApi.openForm) notesApi.openForm(openBtn, notesApi.formHtml(prefix, at.toISOString(), start, end, null));
+          else {
+            openBtn.insertAdjacentHTML('afterend', notesApi.formHtml(prefix, at.toISOString(), start, end, null));
+            const field = el('content').querySelector('textarea');
+            if (field) field.focus();
+          }
+          return;
+        }
+        const chip = event.target.closest && event.target.closest('[data-note-chip]');
+        if (chip) {
+          const area = chip.closest('form') && chip.closest('form').querySelector('textarea');
+          if (area) area.value = chip.getAttribute('data-note-chip') || '';
+          return;
+        }
+        const editBtn = event.target.closest && event.target.closest('[data-note-edit]');
+        if (editBtn) {
+          const note = (notesApi.cache() || careEvents).find(item => String(item.id) === String(editBtn.getAttribute('data-note-edit')));
+          if (note) {
+            const host = editBtn.closest('.dip-note') || editBtn.closest('.event') || editBtn.parentElement;
+            host.insertAdjacentHTML('afterend', notesApi.formHtml('edit', note.at, note.dip_start_at || '', note.dip_end_at || '', note));
+            const field = el('content').querySelector('form[data-note-id] textarea');
+            if (field) field.focus();
+          }
+          return;
+        }
+        const deleteBtn = event.target.closest && event.target.closest('[data-note-delete]');
+        if (deleteBtn) {
+          await window.owletFetch('/api/events/' + deleteBtn.getAttribute('data-note-delete'), { method: 'DELETE' });
+          const eventData = await window.owletFetch('/api/events?hours=336&limit=2000').then(r => r.json());
+          careEvents = eventData.events || [];
+          await notesApi.load();
+          render();
+        }
+      });
+      el('content').addEventListener('submit', async event => {
+        const form = event.target.closest && event.target.closest('form[data-note-form]');
+        if (!form || SHARE_MODE) return;
+        event.preventDefault();
+        const text = (form.querySelector('textarea').value || '').trim();
+        if (!text) return;
+        const id = form.getAttribute('data-note-id');
+        const payload = {
+          kind: 'Dip note',
+          note: text,
+          at: form.getAttribute('data-note-at') || new Date().toISOString(),
+          dip_start_at: form.getAttribute('data-dip-start') || null,
+          dip_end_at: form.getAttribute('data-dip-end') || null
+        };
+        const response = id
+          ? await window.owletFetch('/api/events/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: text }) })
+          : await window.owletFetch('/api/events', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+        if (!response.ok) { alert('Could not save the note — try again.'); return; }
+        const eventData = await window.owletFetch('/api/events?hours=336&limit=2000').then(r => r.json());
+        careEvents = eventData.events || [];
+        if (window.owletDipNotes) await window.owletDipNotes.load();
+        render();
+      });
       el('prevNight').addEventListener('click', () => { nightOffset = Math.min(6, nightOffset + 1); render(); });
       el('nextNight').addEventListener('click', () => { nightOffset = Math.max(0, nightOffset - 1); render(); });
       setInterval(async () => {   // keep "still collecting" nights fresh

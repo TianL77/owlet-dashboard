@@ -6,13 +6,17 @@ Owlet Dashboard is a FastAPI app with a browser UI and an optional Tauri desktop
 
 - `app/main.py` — HTTP routes, PDF generation, care-event APIs, share-mode twins
 - `app/store.py` — SQLite persistence, including additive `care_events` columns
-- `app/now_page.py` — Today dashboard, including signed-in feed logging
-- `app/shell.py` — shared chrome, dip-inspection modal, share-mode CSS
+- `app/dip_notes.py` — timestamp-anchored dip notes, matching, deep links, annotation-prompt copy and settings
+- `app/now_page.py` — Today dashboard, including signed-in feed logging and dip-note sheets
+- `app/night_page.py` — Tonight report, including dip notes on oxygen-event rows
+- `app/shell.py` — shared chrome, dip-inspection modal, note forms, share-mode CSS, annotation-prompt settings
 - `app/dashboard.py` — Data workbench
 - `app/oxygen_dips.py` — continuous raw O2 stretch detection and daily dip report payload
 - `app/oxygen_dip_summary.py` — episode grouping, feed-cycle buckets, sleep-state tables
-- `app/oxygen_dip_report.py` — doctor-ready PDF layout, wrapping tables, labelled event traces
+- `app/oxygen_dip_report.py` — doctor-ready PDF layout, wrapping tables, labelled event traces, dip notes
 - `app/analytics.py` — shared O2 thresholds and sleep-state labels
+- `app/poller.py` — live collector, including annotation prompts for live O2 stretches
+- `app/push.py` / `app/push_store.py` / `app/pwa.py` — Web Push delivery, device categories, notification click targets
 
 ## Detection and reports
 
@@ -20,9 +24,15 @@ Live stretches open on a quiet sample below the warning threshold. Motion sample
 
 The daily PDF uses logged `care_events` of kind `Feeding` when present. Otherwise it falls back to estimated 3-hour local anchors and labels that fallback on the page.
 
+Dip notes are stored as `care_events` with kind `Dip note`. Each note keeps a clock time in `at`, plus optional `dip_start_at` / `dip_end_at` snapshots. Matching prefers an overlapping stretch, then the nearest stretch within 120 seconds. Notes that match nothing still appear on the day view and PDF.
+
+Live annotation prompts reuse Web Push. They fire after a live stretch lasts at least the account minimum (default 10 seconds), reuse one notification tag as the stretch grows, and honour a cooldown before a new stretch can prompt again. The copy is labelled as an annotation prompt; the Owlet Base Station remains the alarm.
+
 ## Tests
 
 - `tests/test_oxygen_dips.py` — stretch detection, motion handling, duration filter
 - `tests/test_oxygen_dip_summary.py` — episodes, feed cycles, sleep states, imported-row exclusion
 - `tests/test_oxygen_dip_pdf.py` — PDF generation, layout labels, timezone handling
+- `tests/test_dip_notes.py` — note matching, CRUD, PDF notes, share-mode protection, annotation-prompt trigger/dedupe/cooldown/deep link
 - `tests/test_api.py` / `tests/test_share_page.py` — feed logging and share-mode write protection
+- `tests/test_push.py` / `tests/pwa_notification_click.test.cjs` — Web Push categories and notification click targets

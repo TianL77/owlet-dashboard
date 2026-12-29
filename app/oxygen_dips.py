@@ -708,4 +708,24 @@ def build_dip_report(
         "movement_artifact_threshold": MOVEMENT_ARTIFACT_THRESHOLD,
         "executive_summary": executive_summary,
         "care_events": care_events or [],
+        "dip_notes": _matched_dip_notes(dips, care_events or []),
+        "unmatched_notes": _unmatched_dip_notes(dips, care_events or []),
     }
+
+
+def _matched_dip_notes(
+    dips: list[RawOxygenDip], care_events: list[dict[str, Any]]
+) -> list[list[dict[str, Any]]]:
+    from app.dip_notes import dip_notes_only, match_notes_to_dips, notes_payload
+
+    attached, _unmatched = match_notes_to_dips(dip_notes_only(care_events), dips)
+    return [notes_payload(notes) for notes in attached]
+
+
+def _unmatched_dip_notes(
+    dips: list[RawOxygenDip], care_events: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    from app.dip_notes import dip_notes_only, match_notes_to_dips, notes_payload
+
+    _attached, unmatched = match_notes_to_dips(dip_notes_only(care_events), dips)
+    return notes_payload(unmatched)

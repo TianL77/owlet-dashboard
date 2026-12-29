@@ -245,7 +245,9 @@ class ReadingStore:
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     method TEXT NOT NULL DEFAULT '',
                     amount_ml REAL,
-                    duration_min REAL
+                    duration_min REAL,
+                    dip_start_at TEXT,
+                    dip_end_at TEXT
                 )
                 """
             )
@@ -393,6 +395,8 @@ class ReadingStore:
             ("method", "TEXT NOT NULL DEFAULT ''"),
             ("amount_ml", "REAL"),
             ("duration_min", "REAL"),
+            ("dip_start_at", "TEXT"),
+            ("dip_end_at", "TEXT"),
         ):
             if name not in columns:
                 await db.execute(f"ALTER TABLE care_events ADD COLUMN {name} {decl}")
@@ -1469,27 +1473,42 @@ class ReadingStore:
         method: str = "",
         amount_ml: float | None = None,
         duration_min: float | None = None,
+        dip_start_at: str | datetime | None = None,
+        dip_end_at: str | datetime | None = None,
     ) -> dict[str, Any]:
         await self.init()
         moment = parse_time(at)
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=timezone.utc)
+        start_iso = self._optional_care_time(dip_start_at)
+        end_iso = self._optional_care_time(dip_end_at)
         async with self._connect() as db:
             cursor = await db.execute(
-                """INSERT INTO care_events (account_id, at, kind, note, method, amount_ml, duration_min)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                """INSERT INTO care_events (
+                       account_id, at, kind, note, method, amount_ml, duration_min,
+                       dip_start_at, dip_end_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (account_id, moment.astimezone(timezone.utc).isoformat(), kind, note or "",
-                 method or "", amount_ml, duration_min),
+                 method or "", amount_ml, duration_min, start_iso, end_iso),
             )
             await db.commit()
             event_id = int(cursor.lastrowid)
             cursor = await db.execute(
-                """SELECT id, account_id, at, kind, note, created_at, method, amount_ml, duration_min
+                """SELECT id, account_id, at, kind, note, created_at, method, amount_ml, duration_min,
+                          dip_start_at, dip_end_at
                    FROM care_events WHERE id = ?""",
                 (event_id,),
             )
             row = await cursor.fetchone()
         return self._row_to_care_event(row)
+
+    def _optional_care_time(self, value: str | datetime | None) -> str | None:
+        if value in (None, ""):
+            return None
+        moment = parse_time(value)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        return moment.astimezone(timezone.utc).isoformat()
 
     async def get_care_events(
         self,
@@ -1525,7 +1544,8 @@ class ReadingStore:
         async with self._connect() as db:
             cursor = await db.execute(
                 f"""
-                SELECT id, account_id, at, kind, note, created_at, method, amount_ml, duration_min
+                SELECT id, account_id, at, kind, note, created_at, method, amount_ml, duration_min,
+                       dip_start_at, dip_end_at
                 FROM care_events
                 {clause} ORDER BY at DESC LIMIT ?
                 """,
@@ -1533,6 +1553,70 @@ class ReadingStore:
             )
             rows = await cursor.fetchall()
         return [self._row_to_care_event(row) for row in rows]
+
+    async def get_care_event(
+        self,
+        event_id: int,
+        account_ids: list[int] | None = None,
+    ) -> dict[str, Any] | None:
+        await self.init()
+        where = "WHERE id = ?"
+        params: list[Any] = [event_id]
+        if account_ids is not None:
+            if not account_ids:
+                return None
+            placeholders = ",".join("?" for _ in account_ids)
+            where += f" AND account_id IN ({placeholders})"
+            params.extend(account_ids)
+        async with self._connect() as db:
+            cursor = await db.execute(
+                f"""SELECT id, account_id, at, kind, note, created_at, method, amount_ml, duration_min,
+                           dip_start_at, dip_end_at
+                    FROM care_events {where}""",
+                params,
+            )
+            row = await cursor.fetchone()
+        return None if row is None else self._row_to_care_event(row)
+
+    async def update_care_event(
+        self,
+        event_id: int,
+        *,
+        account_ids: list[int] | None = None,
+        at: str | datetime | None = None,
+        note: str | None = None,
+        dip_start_at: str | datetime | None = None,
+        dip_end_at: str | datetime | None = None,
+        clear_dip_window: bool = False,
+    ) -> dict[str, Any] | None:
+        existing = await self.get_care_event(event_id, account_ids=account_ids)
+        if existing is None:
+            return None
+        next_at = existing["at"] if at is None else self._optional_care_time(at)
+        next_note = existing["note"] if note is None else (note or "")
+        if clear_dip_window:
+            next_start = None
+            next_end = None
+        else:
+            next_start = (
+                existing.get("dip_start_at")
+                if dip_start_at is None
+                else self._optional_care_time(dip_start_at)
+            )
+            next_end = (
+                existing.get("dip_end_at")
+                if dip_end_at is None
+                else self._optional_care_time(dip_end_at)
+            )
+        async with self._connect() as db:
+            await db.execute(
+                """UPDATE care_events
+                   SET at = ?, note = ?, dip_start_at = ?, dip_end_at = ?
+                   WHERE id = ?""",
+                (next_at, next_note, next_start, next_end, event_id),
+            )
+            await db.commit()
+        return await self.get_care_event(event_id, account_ids=account_ids)
 
     async def delete_care_event(
         self,
@@ -1564,6 +1648,8 @@ class ReadingStore:
             "method": row[6] if len(row) > 6 else "",
             "amount_ml": row[7] if len(row) > 7 else None,
             "duration_min": row[8] if len(row) > 8 else None,
+            "dip_start_at": row[9] if len(row) > 9 else None,
+            "dip_end_at": row[10] if len(row) > 10 else None,
         }
 
     async def get_oxygen_challenges(

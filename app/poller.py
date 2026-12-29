@@ -6,8 +6,21 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
+from app.analytics import resolve_o2_thresholds
 from app.config import account_timezone
+from app.dip_notes import (
+    DIP_NOTE_LOOKBACK_SECONDS,
+    DIP_NOTE_PUSH_EVENT,
+    DIP_NOTE_PUSH_TITLE,
+    DIP_NOTE_UPDATE_MIN_SECONDS,
+    dip_note_deep_link,
+    dip_note_push_body,
+    resolve_dip_note_push_settings,
+    stretch_covers_reading,
+)
 from app.models import OwletReading
+from app.notifications import NotificationEvent
+from app.oxygen_dips import find_raw_oxygen_dips, movement_source_from_prefs
 from app.owlet_client import OwletClient, OwletPaused
 from app.owlet_profiles import sync_profiles
 from app.owlet_history import HistoryBackfill
@@ -88,6 +101,7 @@ class Poller:
         self._last_alert_o2: float | None = None
         self._last_alert_at = float("-inf")   # monotonic clock starts near 0 on fresh boots
         self._last_readiness_key: str | None = None
+        self._dip_note_state: dict[str, dict[str, Any]] = {}
 
     def start(self) -> None:
         if self._task is None or self._task.done():
@@ -122,6 +136,7 @@ class Poller:
                 started = await self.store.insert_reading(reading, account_id=self.account_id)
                 self._announce(started)
                 await self._check_custom_alert(reading)
+                await self._check_dip_annotation(reading)
                 await self._persist_tokens()
                 logger.info(
                     "stored owlet reading serial=%s hr=%s spo2=%s",
@@ -226,6 +241,96 @@ class Poller:
         )
         self._last_alert_o2 = value
         self._last_alert_at = now
+
+    async def _check_dip_annotation(self, reading: OwletReading) -> None:
+        """Prompt signed-in devices to annotate a live O2 stretch.
+
+        This is not a medical alarm. One notification tag is reused as the
+        stretch grows so the phone replaces the earlier prompt.
+        """
+        if self.account_id is None or self.event_sink is None:
+            return
+        if is_offline_reading(reading) or reading.oxygen_saturation is None:
+            return
+        try:
+            account = await self.store.get_account(self.account_id)
+        except KeyError:
+            return
+        prefs = account.get("dashboard_preferences") or {}
+        settings = resolve_dip_note_push_settings(prefs)
+        if not settings["enabled"]:
+            return
+        o2_warn, o2_critical = resolve_o2_thresholds(prefs)
+        lookback = timedelta(seconds=DIP_NOTE_LOOKBACK_SECONDS)
+        rows = await self.store.get_readings_window(
+            start=reading.recorded_at - lookback,
+            end=reading.recorded_at + timedelta(seconds=1),
+            account_ids=[self.account_id],
+        )
+        rows = [row for row in rows if row.device_serial == reading.device_serial]
+        dips = find_raw_oxygen_dips(
+            rows,
+            o2_warn=o2_warn,
+            o2_critical=o2_critical,
+            movement_source=movement_source_from_prefs(prefs),
+        )
+        active = next(
+            (dip for dip in reversed(dips) if stretch_covers_reading(dip, reading.recorded_at)),
+            None,
+        )
+        if active is None or active.duration_seconds < settings["min_duration_seconds"]:
+            return
+        stretch_key = active.start_at.isoformat()
+        state = self._dip_note_state.get(reading.device_serial) or {}
+        same_stretch = state.get("start") == stretch_key
+        last_duration = int(state.get("duration") or 0)
+        grew = active.duration_seconds >= last_duration + DIP_NOTE_UPDATE_MIN_SECONDS
+        ended = active.status == "recovered"
+        if same_stretch and not grew and not (ended and not state.get("ended")):
+            return
+        if not same_stretch:
+            last_sent = float(state.get("sent_at") or 0)
+            now_ts = reading.recorded_at.timestamp()
+            if last_sent and now_ts - last_sent < settings["cooldown_seconds"]:
+                return
+        tz = account_timezone(prefs)
+        focus_at = active.lowest_oxygen_at or active.start_at
+        event = NotificationEvent(
+            device_serial=reading.device_serial,
+            recorded_at=reading.recorded_at.isoformat(),
+            event_type=DIP_NOTE_PUSH_EVENT,
+            severity="info",
+            title=DIP_NOTE_PUSH_TITLE,
+            message=dip_note_push_body(
+                start_at=active.start_at,
+                lowest_oxygen=active.lowest_oxygen,
+                duration_seconds=active.duration_seconds,
+                tz=tz,
+            ),
+            oxygen_saturation=active.lowest_oxygen,
+            details={
+                "title": DIP_NOTE_PUSH_TITLE,
+                "body": dip_note_push_body(
+                    start_at=active.start_at,
+                    lowest_oxygen=active.lowest_oxygen,
+                    duration_seconds=active.duration_seconds,
+                    tz=tz,
+                ),
+                "tag": f"owlet-dip-{self.account_id}-{reading.device_serial}-{stretch_key}",
+                "url": dip_note_deep_link(
+                    focus_at=focus_at, lowest_oxygen=active.lowest_oxygen
+                ),
+                "update": same_stretch,
+                "cooldown_seconds": settings["cooldown_seconds"],
+            },
+        )
+        self._announce([event])
+        self._dip_note_state[reading.device_serial] = {
+            "start": stretch_key,
+            "duration": active.duration_seconds,
+            "ended": ended,
+            "sent_at": reading.recorded_at.timestamp(),
+        }
 
     async def _maybe_send_readiness(self) -> None:
         """Evening prep report: at the user's chosen local time, summarize the

@@ -625,7 +625,9 @@ async def test_service_worker_and_settings_carry_the_push_pieces(bundle):
     worker = client.get("/sw.js").text
     assert "addEventListener('push'" in worker
     assert "addEventListener('notificationclick'" in worker
-    assert "openWindow('/')" in worker  # never a URL from the payload
+    assert "safeNotificationTarget" in worker
+    assert "openWindow(target)" in worker
+    assert "url.pathname !== '/' && url.pathname !== '/data'" in worker
 
     page = client.get("/").text
     assert 'id="pushRow" hidden' in page
@@ -746,12 +748,14 @@ async def test_push_preferences_filter_each_device_and_do_not_filter_test(bundle
     sub = "/api/push/subscribe"
     assert laptop.post(sub, json={"endpoint": laptop_endpoint, "keys": KEYS}).json() == {
         "ok": True, "battery": True, "base_power": True, "oxygen": False, "monitoring": False,
+        "dip_note": False,
     }
     power_only = {"endpoint": ENDPOINT, "battery": False, "base_power": True}
     assert outsider.post(path, json=power_only).status_code == 404
     assert phone.post(path, json={**power_only, "battery": "false"}).status_code == 422
     assert phone.post(path, json=power_only).json() == {
         "ok": True, "battery": False, "base_power": True, "oxygen": False, "monitoring": False,
+        "dip_note": False,
     }
     assert phone.post(sub, json={"endpoint": ENDPOINT, "keys": KEYS}).json()["battery"] is False
     assert laptop.post(path, json={
@@ -815,6 +819,7 @@ async def test_oxygen_push_uses_owlet_flags_and_honors_each_devices_opt_in(bundl
     saved = phone.post(path, json={"endpoint": ENDPOINT, "oxygen": True})
     assert saved.json() == {
         "ok": True, "battery": True, "base_power": True, "oxygen": True, "monitoring": False,
+        "dip_note": False,
     }
     assert phone.post(path, json={"endpoint": ENDPOINT, "battery": False}).json()["oxygen"] is True
     # The chart value alone is not an Owlet alert.
