@@ -27,6 +27,16 @@ from app.feed_units import (
     format_thickener,
 )
 from app.models import OwletReading
+from app.oxygen_dip_findings import (
+    GLOSSARY_TITLE,
+    KEY_FINDINGS_TITLE,
+    build_key_findings,
+    format_feed_cycle_source_note,
+)
+from app.oxygen_dip_flags import (
+    PDF_SUSPECT_KEPT_NOTE,
+    assessment_for_dip,
+)
 from app.oxygen_dips import (
     BACKFILL_AVERAGE_WINDOW_SECONDS,
     CARE_EVENT_FEED_KIND,
@@ -50,7 +60,7 @@ PDF_TRACE_HEIGHT_MM = 22
 PDF_TRACE_WIDTH_MM = 186
 PDF_TRACE_PAD_SECONDS = 60
 PDF_DIP_CHART_HEIGHT_MM = 36
-PDF_DIP_BLOCK_HEIGHT_MM = 96
+PDF_DIP_BLOCK_HEIGHT_MM = 102
 PDF_PAGE_BOTTOM_MM = 278
 PDF_AXIS_LEFT_GUTTER_MM = 14
 PDF_AXIS_RIGHT_GUTTER_MM = 18
@@ -930,6 +940,24 @@ def _draw_unmatched_notes(pdf: _DipReportPDF, report: dict[str, Any], tz: tzinfo
         _draw_note_line(pdf, line)
 
 
+def _draw_suspect_line(pdf: _DipReportPDF, text: str) -> None:
+    cleaned = _pdf_safe(text).strip()
+    if not cleaned:
+        return
+    pdf.set_font("Helvetica", "B", PDF_TABLE_FONT_SIZE)
+    pdf.set_text_color(140, 70, 10)
+    pdf.multi_cell(
+        0,
+        PDF_TABLE_LINE_HEIGHT_MM + 0.4,
+        cleaned,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    pdf.set_text_color(20, 20, 20)
+    pdf.set_font("Helvetica", size=PDF_TABLE_FONT_SIZE)
+    pdf.set_x(pdf.l_margin)
+
+
 def _draw_note_line(pdf: _DipReportPDF, text: str) -> None:
     cleaned = _pdf_safe(text).strip()
     if not cleaned:
@@ -994,7 +1022,14 @@ def _draw_wrapped_table(
         if index < len(note_rows) and note_rows[index]:
             if pdf.get_y() + 8 > PDF_PAGE_BOTTOM_MM:
                 pdf.add_page()
-            _draw_note_line(pdf, note_rows[index])
+            note_text = note_rows[index]
+            if note_text.startswith("Suspect:"):
+                suspect_text, _, remainder = note_text.partition("\n")
+                _draw_suspect_line(pdf, suspect_text)
+                if remainder.strip():
+                    _draw_note_line(pdf, remainder.strip())
+            else:
+                _draw_note_line(pdf, note_text)
 
 
 def _fmt_seconds(value: int | None) -> str:
@@ -1009,12 +1044,73 @@ def _fmt_optional_o2(value: float | None) -> str:
     return f"{float(value):.1f}%"
 
 
-def _draw_executive_summary(pdf: _DipReportPDF, report: dict[str, Any], tz: tzinfo) -> None:
-    summary = report.get("executive_summary") or {}
-    episode = summary.get("episode_summary") or {}
+def _draw_key_findings_and_glossary(
+    pdf: _DipReportPDF,
+    report: dict[str, Any],
+    tz: tzinfo,
+    *,
+    partial_day: bool,
+    day_start: datetime | None,
+    day_end: datetime | None,
+) -> None:
+    findings = report.get("key_findings") or build_key_findings(
+        report=report,
+        tz=tz,
+        partial_day=partial_day,
+        day_start=day_start,
+        day_end=day_end,
+    )
+    if partial_day:
+        findings = build_key_findings(
+            report=report,
+            tz=tz,
+            partial_day=True,
+            day_start=day_start,
+            day_end=day_end,
+        )
     pdf.set_font("Helvetica", "B", 12)
     pdf.set_text_color(20, 20, 20)
-    pdf.cell(0, 7, "Episode summary", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.cell(0, 7, KEY_FINDINGS_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font("Helvetica", size=9)
+    pdf.set_text_color(40, 40, 40)
+    for sentence in findings.get("sentences") or []:
+        pdf.multi_cell(
+            0,
+            4.2,
+            _pdf_safe(str(sentence)),
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
+        pdf.ln(0.3)
+    pdf.ln(1)
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.set_text_color(20, 20, 20)
+    pdf.cell(0, 7, GLOSSARY_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    for entry in findings.get("glossary") or []:
+        pdf.set_font("Helvetica", "B", 8)
+        pdf.set_text_color(20, 20, 20)
+        term = _pdf_safe(str(entry.get("term") or ""))
+        meaning = _pdf_safe(str(entry.get("meaning") or ""))
+        pdf.multi_cell(
+            0,
+            4.0,
+            f"{term}: {meaning}",
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
+    pdf.ln(2)
+
+
+def _draw_episode_block(
+    pdf: _DipReportPDF,
+    report: dict[str, Any],
+    episode: dict[str, Any],
+    *,
+    heading: str,
+) -> None:
+    pdf.set_font("Helvetica", "B", 10)
+    pdf.set_text_color(20, 20, 20)
+    pdf.cell(0, 5.5, heading, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     pdf.set_font("Helvetica", size=9)
     pdf.set_text_color(40, 40, 40)
     longest_stretch = _fmt_seconds(episode.get("longest_stretch_seconds"))
@@ -1042,11 +1138,49 @@ def _draw_executive_summary(pdf: _DipReportPDF, report: dict[str, Any], tz: tzin
         0,
         4.5,
         f"Median recovery from nadir: {_fmt_seconds(episode.get('median_recovery_seconds'))}    "
-        f"Longest recovery: {_fmt_seconds(episode.get('longest_recovery_seconds'))}    "
+        f"Longest recovery: {_fmt_seconds(episode.get('longest_recovery_seconds'))}",
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+
+
+def _draw_executive_summary(
+    pdf: _DipReportPDF,
+    report: dict[str, Any],
+    tz: tzinfo,
+    *,
+    day_iso: str,
+    window_start: datetime | None,
+    window_end: datetime | None,
+) -> None:
+    summary = report.get("executive_summary") or {}
+    episode = summary.get("episode_summary") or {}
+    excluding = summary.get("episode_summary_excluding_suspect") or {}
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.set_text_color(20, 20, 20)
+    pdf.cell(0, 7, "Episode summary", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    _draw_episode_block(pdf, report, episode, heading="As recorded")
+    pdf.multi_cell(
+        0,
+        4.5,
         f"Monitored live time: {summary.get('monitored_minutes') or 0} min",
         new_x=XPos.LMARGIN,
         new_y=YPos.NEXT,
     )
+    if excluding:
+        _draw_episode_block(
+            pdf, report, excluding, heading="Excluding suspect stretches"
+        )
+        pdf.set_font("Helvetica", size=8)
+        pdf.set_text_color(70, 70, 70)
+        pdf.multi_cell(
+            0,
+            4,
+            PDF_SUSPECT_KEPT_NOTE,
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
+        pdf.set_text_color(40, 40, 40)
     imported = int(episode.get("imported_stretch_count") or 0)
     if imported or report.get("contains_backfill"):
         pdf.set_text_color(140, 70, 10)
@@ -1054,16 +1188,24 @@ def _draw_executive_summary(pdf: _DipReportPDF, report: dict[str, Any], tz: tzin
         pdf.set_text_color(40, 40, 40)
     pdf.ln(2)
 
+    _ensure_space(pdf, 42)
     pdf.set_font("Helvetica", "B", 12)
     pdf.set_text_color(20, 20, 20)
     pdf.cell(0, 7, "Feed-cycle breakdown", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-    source = summary.get("feed_anchor_source")
+    source = str(summary.get("feed_anchor_source") or "")
     pdf.set_font("Helvetica", size=8)
     pdf.set_text_color(70, 70, 70)
     pdf.multi_cell(
         0,
         4,
-        PDF_FEED_SOURCE_LOGGED if source == "logged" else PDF_FEED_SOURCE_ESTIMATED,
+        format_feed_cycle_source_note(
+            source=source,
+            care_events=report.get("care_events") or [],
+            tz=tz,
+            day_iso=day_iso,
+            window_start=window_start,
+            window_end=window_end,
+        ),
         new_x=XPos.LMARGIN,
         new_y=YPos.NEXT,
     )
@@ -1087,8 +1229,26 @@ def _draw_executive_summary(pdf: _DipReportPDF, report: dict[str, Any], tz: tzin
             str(int(bucket.get("stretch_count") or 0)),
         ))
     _draw_wrapped_table(pdf, feed_headers, feed_rows, feed_widths)
+    excluding_feed = summary.get("feed_cycle_excluding_suspect") or []
+    if excluding_feed and int(summary.get("suspect_stretch_count") or 0):
+        pdf.set_font("Helvetica", size=8)
+        pdf.set_text_color(70, 70, 70)
+        bits = []
+        for bucket in excluding_feed:
+            bits.append(
+                f"{bucket.get('label')}: {int(bucket.get('stretch_count') or 0)} stretches, "
+                f"{float(bucket.get('seconds_below_warn_per_monitored_hour') or 0):.1f} s<warn/h"
+            )
+        pdf.multi_cell(
+            0,
+            4,
+            "Excluding suspect stretches: " + "; ".join(bits) + ".",
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
     pdf.ln(3)
 
+    _ensure_space(pdf, 42)
     pdf.set_font("Helvetica", "B", 12)
     pdf.set_text_color(20, 20, 20)
     pdf.cell(0, 7, "Sleep-state breakdown", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -1112,8 +1272,24 @@ def _draw_executive_summary(pdf: _DipReportPDF, report: dict[str, Any], tz: tzin
             _fmt_optional_o2(row.get("lowest_oxygen")),
         ))
     _draw_wrapped_table(pdf, sleep_headers, sleep_rows, sleep_widths)
+    excluding_sleep = summary.get("sleep_states_excluding_suspect") or []
+    if excluding_sleep and int(summary.get("suspect_stretch_count") or 0):
+        pdf.set_font("Helvetica", size=8)
+        pdf.set_text_color(70, 70, 70)
+        bits = []
+        for row in excluding_sleep:
+            bits.append(
+                f"{row.get('label')}: longest {_fmt_seconds(row.get('longest_stretch_seconds'))}, "
+                f"{float(row.get('seconds_below_warn_per_monitored_hour') or 0):.1f} s<warn/h"
+            )
+        pdf.multi_cell(
+            0,
+            4,
+            "Excluding suspect stretches: " + "; ".join(bits) + ".",
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
     pdf.ln(3)
-    del tz
 
 
 def render_oxygen_dip_pdf(
@@ -1202,7 +1378,22 @@ def render_oxygen_dip_pdf(
         pdf.set_text_color(140, 70, 10)
         pdf.multi_cell(0, 4.5, PDF_BACKFILL_NOTICE)
     pdf.ln(3)
-    _draw_executive_summary(pdf, report, tz)
+    _draw_key_findings_and_glossary(
+        pdf,
+        report,
+        tz,
+        partial_day=partial_day,
+        day_start=window_start,
+        day_end=window_end,
+    )
+    _draw_executive_summary(
+        pdf,
+        report,
+        tz,
+        day_iso=day_iso,
+        window_start=window_start,
+        window_end=window_end,
+    )
     _draw_logged_feeds(pdf, report, tz)
 
     dips: list[RawOxygenDip] = report["dips"]
@@ -1223,6 +1414,7 @@ def render_oxygen_dip_pdf(
         _draw_unmatched_notes(pdf, report, tz)
         return bytes(pdf.output())
 
+    _ensure_space(pdf, 28)
     pdf.set_font("Helvetica", "B", 12)
     pdf.set_text_color(20, 20, 20)
     pdf.cell(0, 7, "Individual raw dips", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -1242,6 +1434,7 @@ def render_oxygen_dip_pdf(
     dip_rows: list[tuple[str, ...]] = []
     dip_notes: list[str] = []
     matched_notes = report.get("dip_notes") or []
+    listed_assessments = report.get("listed_suspect_assessments") or []
     for index, dip in enumerate(dips):
         recovery = (
             format_clock(dip.recovery_at, tz)
@@ -1265,6 +1458,9 @@ def render_oxygen_dip_pdf(
         note_text = ""
         if index < len(matched_notes):
             note_text = format_note_text(matched_notes[index])
+        assessment = assessment_for_dip(dip, listed_assessments)
+        if assessment is not None and assessment.suspect:
+            note_text = assessment.tag if not note_text else f"{assessment.tag}\n{note_text}"
         dip_notes.append(note_text)
     _draw_wrapped_table(pdf, headers, dip_rows, widths, notes=dip_notes)
 
@@ -1282,6 +1478,7 @@ def render_oxygen_dip_pdf(
         )
 
     pdf.ln(4)
+    _ensure_space(pdf, 36)
     pdf.set_font("Helvetica", "B", 12)
     pdf.set_text_color(20, 20, 20)
     pdf.cell(0, 7, "Per-dip overlay traces (O2, heart rate, movement)", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -1301,6 +1498,9 @@ def render_oxygen_dip_pdf(
             new_x=XPos.LMARGIN,
             new_y=YPos.NEXT,
         )
+        assessment = assessment_for_dip(dip, listed_assessments)
+        if assessment is not None and assessment.suspect:
+            _draw_suspect_line(pdf, assessment.tag)
         if index - 1 < len(matched_notes) and matched_notes[index - 1]:
             _draw_note_line(pdf, format_note_text(matched_notes[index - 1]))
         draw_dip_overlay_chart(

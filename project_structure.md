@@ -14,6 +14,8 @@ Owlet Dashboard is a FastAPI app with a browser UI and an optional Tauri desktop
 - `app/dashboard.py` — Data workbench
 - `app/oxygen_dips.py` — continuous raw O2 stretch detection and daily dip report payload
 - `app/oxygen_dip_summary.py` — episode grouping, feed-cycle buckets, sleep-state tables
+- `app/oxygen_dip_flags.py` — deterministic suspect-reading flags; stretches stay in the report
+- `app/oxygen_dip_findings.py` — plain-language key findings, sleep-state glossary, feed-cycle source note
 - `app/oxygen_dip_report.py` — doctor-ready PDF layout, wrapping tables, labelled event traces, dip notes
 - `app/analytics.py` — shared O2 thresholds and sleep-state labels
 - `app/poller.py` — live collector, including annotation prompts for live O2 stretches
@@ -23,7 +25,9 @@ Owlet Dashboard is a FastAPI app with a browser UI and an optional Tauri desktop
 
 Live stretches open on a quiet sample below the warning threshold. Motion samples (`movement >= 15`) stay inside an open stretch while O2 remains low, and cannot start a stretch on their own. Imported Owlet history rows stay labelled and are excluded from second-level duration and per-hour statistics.
 
-The daily PDF uses logged `care_events` of kind `Feeding` when present. Otherwise it falls back to estimated 3-hour local anchors and labels that fallback on the page. Logged feeds are listed with millilitre amounts; a nursing event may also carry a bottle top-up in `amount_ml` and optional thickener fields.
+The daily PDF uses logged `care_events` of kind `Feeding` when present. Otherwise it falls back to estimated 3-hour local anchors and labels that fallback on the page. The feed-cycle header names the logged feeds and the report time range, and states that only the three hours after each logged feed are included. Logged feeds are listed with millilitre amounts; a nursing event may also carry a bottle top-up in `amount_ml` and optional thickener fields.
+
+Page 1 of both the daily full report and the `>=45s` summary starts with auto-generated **Key findings** and a sleep-state glossary. Inactive is Owlet sleep-state code 0. Suspect-reading flags mark frozen vitals, a start soon after charging/offline/missing vitals, long flat low stretches with heavy movement, implausible heart-rate jumps, and parent notes that indicate handling. Flagged stretches stay in the tables. Headline metrics are shown as recorded and again excluding suspect stretches.
 
 Dip notes added from Today or Tonight resolve the real raw stretch through `/api/oxygen-dips/window` so `at`, `dip_start_at`, and `dip_end_at` use second-level start times rather than 5-minute rollup bucket starts. Existing note rows are left unchanged; the note editor can correct a stored time.
 
@@ -35,6 +39,8 @@ Live annotation prompts reuse Web Push. They fire after a live stretch lasts at 
 
 - `tests/test_oxygen_dips.py` — stretch detection, motion handling, duration filter
 - `tests/test_oxygen_dip_summary.py` — episodes, feed cycles, sleep states, imported-row exclusion
+- `tests/test_oxygen_dip_flags.py` — suspect-reading rules and as-is vs excluding-suspect metrics
+- `tests/test_oxygen_dip_findings.py` — key findings edge cases, glossary, PDF page-1 labels
 - `tests/test_oxygen_dip_pdf.py` — PDF generation, layout labels, timezone handling
 - `tests/test_dip_notes.py` — note matching, CRUD, PDF notes, share-mode protection, annotation-prompt trigger/dedupe/cooldown/deep link
 - `tests/test_api.py` / `tests/test_share_page.py` — feed logging and share-mode write protection

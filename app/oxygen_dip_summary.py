@@ -222,6 +222,7 @@ def _empty_feed_bucket(label: str) -> dict[str, Any]:
         "percent_monitored_below_warn": 0.0,
         "seconds_below_critical": 0,
         "stretch_count": 0,
+        "seconds_below_warn_from_stretches": 0,
     }
 
 
@@ -232,12 +233,13 @@ def build_feed_cycle_breakdown(
     feed_anchors: list[datetime],
     o2_warn: int,
     o2_critical: int,
+    suspect_keys: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     buckets = [_empty_feed_bucket(label) for label in FEED_CYCLE_BUCKET_LABELS]
     if not feed_anchors:
         return buckets
     ordered_anchors = sorted(_as_utc(moment) for moment in feed_anchors)
-    live_dips = live_second_level_dips(dips)
+    live_dips = _credible_live_dips(dips, suspect_keys)
 
     def bucket_index_for(moment: datetime) -> int | None:
         stamp = _as_utc(moment)
@@ -269,11 +271,29 @@ def build_feed_cycle_breakdown(
         if oxygen < o2_critical:
             bucket["seconds_below_critical"] += span
 
+    if suspect_keys:
+        for dip in live_second_level_dips(dips):
+            if _as_utc(dip.start_at).isoformat() not in suspect_keys:
+                continue
+            index = bucket_index_for(dip.start_at)
+            if index is None:
+                continue
+            bucket = buckets[index]
+            bucket["seconds_below_warn"] = max(
+                0, int(bucket["seconds_below_warn"]) - dip.duration_seconds
+            )
+            bucket["seconds_below_critical"] = max(
+                0, int(bucket["seconds_below_critical"]) - dip.seconds_below_critical
+            )
+
     for dip in live_dips:
         index = bucket_index_for(dip.start_at)
         if index is None:
             continue
         buckets[index]["stretch_count"] += 1
+        buckets[index]["seconds_below_warn_from_stretches"] = int(
+            buckets[index].get("seconds_below_warn_from_stretches") or 0
+        ) + dip.duration_seconds
 
     for bucket in buckets:
         monitored = int(bucket["monitored_seconds"])
@@ -306,6 +326,7 @@ def build_sleep_state_breakdown(
     readings: list[OwletReading],
     dips: list[RawOxygenDip],
     o2_warn: int,
+    suspect_keys: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     rows = {key: _empty_sleep_row(key) for key in SLEEP_STATE_DISPLAY_ORDER}
     for reading, span in _live_monitored_samples(readings):
@@ -320,7 +341,20 @@ def build_sleep_state_breakdown(
         if oxygen < o2_warn:
             row["seconds_below_warn"] += span
 
-    for dip in live_second_level_dips(dips):
+    counted_dips = _credible_live_dips(dips, suspect_keys)
+    if suspect_keys:
+        for dip in live_second_level_dips(dips):
+            if _as_utc(dip.start_at).isoformat() not in suspect_keys:
+                continue
+            for state, seconds in dip.sleep_state_seconds.items():
+                if state not in rows:
+                    rows[state] = _empty_sleep_row(state)
+                row = rows[state]
+                row["seconds_below_warn"] = max(
+                    0, int(row["seconds_below_warn"]) - int(seconds)
+                )
+
+    for dip in counted_dips:
         present_states = [
             key for key, seconds in dip.sleep_state_seconds.items() if int(seconds) > 0
         ]
@@ -354,8 +388,22 @@ def build_sleep_state_breakdown(
     return result
 
 
-def build_episode_summary(dips: list[RawOxygenDip]) -> dict[str, Any]:
+def _credible_live_dips(
+    dips: list[RawOxygenDip],
+    suspect_keys: set[str] | None,
+) -> list[RawOxygenDip]:
     live = live_second_level_dips(dips)
+    if not suspect_keys:
+        return live
+    return [dip for dip in live if _as_utc(dip.start_at).isoformat() not in suspect_keys]
+
+
+def build_episode_summary(
+    dips: list[RawOxygenDip],
+    *,
+    suspect_keys: set[str] | None = None,
+) -> dict[str, Any]:
+    live = _credible_live_dips(dips, suspect_keys)
     episodes = group_stretches_into_episodes(live)
     longest_stretch = max(live, key=lambda dip: dip.duration_seconds, default=None)
     longest_episode = max(episodes, key=lambda episode: episode.seconds_below_warn, default=None)
@@ -374,6 +422,13 @@ def build_episode_summary(dips: list[RawOxygenDip]) -> dict[str, Any]:
         "longest_recovery_seconds": None if not recoveries else max(recoveries),
         "episodes": [episode.to_dict() for episode in episodes],
         "imported_stretch_count": sum(1 for dip in dips if dip.from_backfill),
+        "excluded_suspect_stretch_count": 0
+        if not suspect_keys
+        else sum(
+            1
+            for dip in live_second_level_dips(dips)
+            if _as_utc(dip.start_at).isoformat() in suspect_keys
+        ),
     }
 
 
@@ -389,6 +444,7 @@ def build_executive_summary(
     day_start: datetime | None,
     day_end: datetime | None,
     movement_source: str,
+    suspect_keys: set[str] | None = None,
 ) -> dict[str, Any]:
     del listed_dips, movement_source
     anchors, source = resolve_feed_anchors(
@@ -398,8 +454,10 @@ def build_executive_summary(
         tz=tz,
     )
     monitored_seconds = sum(span for _reading, span in _live_monitored_samples(readings))
+    keys = set(suspect_keys or ())
     return {
         "episode_summary": build_episode_summary(dips),
+        "episode_summary_excluding_suspect": build_episode_summary(dips, suspect_keys=keys),
         "feed_anchor_source": source,
         "feed_anchors": [_as_utc(moment).isoformat() for moment in anchors],
         "feed_cycle": build_feed_cycle_breakdown(
@@ -409,13 +467,28 @@ def build_executive_summary(
             o2_warn=o2_warn,
             o2_critical=o2_critical,
         ),
+        "feed_cycle_excluding_suspect": build_feed_cycle_breakdown(
+            readings=readings,
+            dips=dips,
+            feed_anchors=anchors,
+            o2_warn=o2_warn,
+            o2_critical=o2_critical,
+            suspect_keys=keys,
+        ),
         "sleep_states": build_sleep_state_breakdown(
             readings=readings,
             dips=dips,
             o2_warn=o2_warn,
         ),
+        "sleep_states_excluding_suspect": build_sleep_state_breakdown(
+            readings=readings,
+            dips=dips,
+            o2_warn=o2_warn,
+            suspect_keys=keys,
+        ),
         "monitored_seconds": monitored_seconds,
         "monitored_minutes": round(monitored_seconds / SECONDS_PER_MINUTE, 1),
         "live_poll_interval_seconds": LIVE_POLL_INTERVAL_SECONDS,
         "episode_recovery_gap_seconds": EPISODE_RECOVERY_GAP_SECONDS,
+        "suspect_stretch_count": len(keys),
     }
