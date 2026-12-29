@@ -408,6 +408,9 @@ body.themed * { box-sizing: border-box; }
   padding: 8px 12px; border-radius: 999px; background: var(--accent-soft);
   color: var(--accent); flex: 0 0 auto; }
 .dip-note-form { display: grid; gap: 8px; margin-top: 8px; width: 100%; }
+.dip-note-time { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); }
+.dip-note-time input { font: inherit; padding: 8px 10px; border: 1px solid var(--surface-line);
+  border-radius: 10px; background: var(--surface); color: var(--ink); }
 .dip-note-form textarea { width: 100%; min-height: 64px; resize: vertical;
   font: inherit; font-size: 16px; padding: 10px; border-radius: 10px;
   border: 1px solid var(--surface-line); background: var(--surface); color: var(--ink); }

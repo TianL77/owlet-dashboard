@@ -5,7 +5,8 @@ Owlet Dashboard is a FastAPI app with a browser UI and an optional Tauri desktop
 ## Runtime
 
 - `app/main.py` — HTTP routes, PDF generation, care-event APIs, share-mode twins
-- `app/store.py` — SQLite persistence, including additive `care_events` columns
+- `app/feed_units.py` — millilitre feed volumes, legacy ounce conversion, combined nursing + bottle top-up display
+- `app/store.py` — SQLite persistence, including additive `care_events` columns (`amount_ml`, `amount_unit`, `thickener_ml`, `thickener_name`)
 - `app/dip_notes.py` — timestamp-anchored dip notes, matching, deep links, annotation-prompt copy and settings
 - `app/now_page.py` — Today dashboard, including signed-in feed logging and dip-note sheets
 - `app/night_page.py` — Tonight report, including dip notes on oxygen-event rows
@@ -22,7 +23,9 @@ Owlet Dashboard is a FastAPI app with a browser UI and an optional Tauri desktop
 
 Live stretches open on a quiet sample below the warning threshold. Motion samples (`movement >= 15`) stay inside an open stretch while O2 remains low, and cannot start a stretch on their own. Imported Owlet history rows stay labelled and are excluded from second-level duration and per-hour statistics.
 
-The daily PDF uses logged `care_events` of kind `Feeding` when present. Otherwise it falls back to estimated 3-hour local anchors and labels that fallback on the page.
+The daily PDF uses logged `care_events` of kind `Feeding` when present. Otherwise it falls back to estimated 3-hour local anchors and labels that fallback on the page. Logged feeds are listed with millilitre amounts; a nursing event may also carry a bottle top-up in `amount_ml` and optional thickener fields.
+
+Dip notes added from Today or Tonight resolve the real raw stretch through `/api/oxygen-dips/window` so `at`, `dip_start_at`, and `dip_end_at` use second-level start times rather than 5-minute rollup bucket starts. Existing note rows are left unchanged; the note editor can correct a stored time.
 
 Dip notes are stored as `care_events` with kind `Dip note`. Each note keeps a clock time in `at`, plus optional `dip_start_at` / `dip_end_at` snapshots. Matching prefers an overlapping stretch, then the nearest stretch within 120 seconds. Notes that match nothing still appear on the day view and PDF.
 
@@ -35,4 +38,6 @@ Live annotation prompts reuse Web Push. They fire after a live stretch lasts at 
 - `tests/test_oxygen_dip_pdf.py` — PDF generation, layout labels, timezone handling
 - `tests/test_dip_notes.py` — note matching, CRUD, PDF notes, share-mode protection, annotation-prompt trigger/dedupe/cooldown/deep link
 - `tests/test_api.py` / `tests/test_share_page.py` — feed logging and share-mode write protection
+- `tests/test_feed_units.py` — millilitre conversion, combined feeds, form labels, PDF amounts
+- `tests/test_dip_note_timing.py` — note anchors use raw stretch times; existing rows stay unchanged until edited
 - `tests/test_push.py` / `tests/pwa_notification_click.test.cjs` — Web Push categories and notification click targets

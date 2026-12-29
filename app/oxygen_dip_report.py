@@ -14,14 +14,22 @@ from fpdf import FPDF
 from fpdf.enums import XPos, YPos
 
 from app.analytics import MOVEMENT_AWAKE_THRESHOLD
-from app.models import OwletReading
 from app.dip_notes import (
     PDF_NOTE_PREFIX,
     PDF_UNMATCHED_NOTES_TITLE,
     format_note_text,
 )
+from app.feed_units import (
+    PDF_FEED_AMOUNT_HEADER,
+    PDF_LOGGED_FEEDS_TITLE,
+    format_feed_event_amount,
+    format_feed_event_summary,
+    format_thickener,
+)
+from app.models import OwletReading
 from app.oxygen_dips import (
     BACKFILL_AVERAGE_WINDOW_SECONDS,
+    CARE_EVENT_FEED_KIND,
     DIP_TRACE_PAD_SECONDS,
     MOVEMENT_ARTIFACT_THRESHOLD,
     SUMMARY_MIN_DURATION_SECONDS,
@@ -844,6 +852,61 @@ def _pdf_safe(text: str) -> str:
     return str(text).encode("latin-1", "replace").decode("latin-1")
 
 
+def _feed_moment(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+
+
+def _draw_logged_feeds(pdf: _DipReportPDF, report: dict[str, Any], tz: tzinfo) -> None:
+    feeds = []
+    for event in report.get("care_events") or []:
+        if str(event.get("kind") or "") != CARE_EVENT_FEED_KIND:
+            continue
+        feeds.append(event)
+    feeds.sort(key=lambda event: str(event.get("at") or ""))
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.set_text_color(20, 20, 20)
+    pdf.cell(0, 7, PDF_LOGGED_FEEDS_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font("Helvetica", size=8)
+    pdf.set_text_color(70, 70, 70)
+    if not feeds:
+        pdf.multi_cell(
+            0,
+            4,
+            "No feeds were logged for this day.",
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
+        pdf.ln(2)
+        return
+    headers = ("Time", "Feed", "Duration", PDF_FEED_AMOUNT_HEADER, "Thickener")
+    widths = (28, 62, 24, 32, 40)
+    rows = []
+    for event in feeds:
+        stamp = _feed_moment(event.get("at"))
+        clock = format_clock(stamp, tz) if stamp is not None else ""
+        duration = event.get("duration_min")
+        duration_text = ""
+        if duration is not None:
+            try:
+                duration_text = f"{int(round(float(duration)))} min"
+            except (TypeError, ValueError):
+                duration_text = ""
+        amount = format_feed_event_amount(event) or "-"
+        thickener = format_thickener(event) or "-"
+        summary = format_feed_event_summary({**event, "note": ""}) or str(event.get("method") or "feed")
+        rows.append((clock, summary, duration_text or "-", amount, thickener))
+    _draw_wrapped_table(pdf, headers, rows, widths)
+    pdf.ln(3)
+
+
 def _draw_unmatched_notes(pdf: _DipReportPDF, report: dict[str, Any], tz: tzinfo) -> None:
     unmatched = report.get("unmatched_notes") or []
     if not unmatched:
@@ -1140,6 +1203,7 @@ def render_oxygen_dip_pdf(
         pdf.multi_cell(0, 4.5, PDF_BACKFILL_NOTICE)
     pdf.ln(3)
     _draw_executive_summary(pdf, report, tz)
+    _draw_logged_feeds(pdf, report, tz)
 
     dips: list[RawOxygenDip] = report["dips"]
     events: list[OxygenDipEvent] = report["events"]

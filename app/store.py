@@ -8,6 +8,13 @@ from typing import Any
 
 import aiosqlite
 
+from app.feed_units import (
+    CARE_EVENT_AMOUNT_UNIT_COLUMN,
+    CARE_EVENT_THICKENER_ML_COLUMN,
+    CARE_EVENT_THICKENER_NAME_COLUMN,
+    FEED_VOLUME_UNIT_ML,
+    stored_amount_to_ml,
+)
 from app.models import HISTORY_SOURCE as HISTORY_SOURCE
 from app.models import OwletReading, raw_alert_mask_has, raw_flag_active
 from app.notifications import (
@@ -247,7 +254,10 @@ class ReadingStore:
                     amount_ml REAL,
                     duration_min REAL,
                     dip_start_at TEXT,
-                    dip_end_at TEXT
+                    dip_end_at TEXT,
+                    amount_unit TEXT,
+                    thickener_ml REAL,
+                    thickener_name TEXT
                 )
                 """
             )
@@ -397,6 +407,9 @@ class ReadingStore:
             ("duration_min", "REAL"),
             ("dip_start_at", "TEXT"),
             ("dip_end_at", "TEXT"),
+            (CARE_EVENT_AMOUNT_UNIT_COLUMN, "TEXT"),
+            (CARE_EVENT_THICKENER_ML_COLUMN, "REAL"),
+            (CARE_EVENT_THICKENER_NAME_COLUMN, "TEXT"),
         ):
             if name not in columns:
                 await db.execute(f"ALTER TABLE care_events ADD COLUMN {name} {decl}")
@@ -1475,6 +1488,8 @@ class ReadingStore:
         duration_min: float | None = None,
         dip_start_at: str | datetime | None = None,
         dip_end_at: str | datetime | None = None,
+        thickener_ml: float | None = None,
+        thickener_name: str = "",
     ) -> dict[str, Any]:
         await self.init()
         moment = parse_time(at)
@@ -1482,20 +1497,23 @@ class ReadingStore:
             moment = moment.replace(tzinfo=timezone.utc)
         start_iso = self._optional_care_time(dip_start_at)
         end_iso = self._optional_care_time(dip_end_at)
+        amount_unit = FEED_VOLUME_UNIT_ML if amount_ml is not None else None
+        thickener_label = (thickener_name or "").strip() or None
         async with self._connect() as db:
             cursor = await db.execute(
                 """INSERT INTO care_events (
                        account_id, at, kind, note, method, amount_ml, duration_min,
-                       dip_start_at, dip_end_at
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       dip_start_at, dip_end_at, amount_unit, thickener_ml, thickener_name
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (account_id, moment.astimezone(timezone.utc).isoformat(), kind, note or "",
-                 method or "", amount_ml, duration_min, start_iso, end_iso),
+                 method or "", amount_ml, duration_min, start_iso, end_iso,
+                 amount_unit, thickener_ml, thickener_label),
             )
             await db.commit()
             event_id = int(cursor.lastrowid)
             cursor = await db.execute(
                 """SELECT id, account_id, at, kind, note, created_at, method, amount_ml, duration_min,
-                          dip_start_at, dip_end_at
+                          dip_start_at, dip_end_at, amount_unit, thickener_ml, thickener_name
                    FROM care_events WHERE id = ?""",
                 (event_id,),
             )
@@ -1545,7 +1563,7 @@ class ReadingStore:
             cursor = await db.execute(
                 f"""
                 SELECT id, account_id, at, kind, note, created_at, method, amount_ml, duration_min,
-                       dip_start_at, dip_end_at
+                       dip_start_at, dip_end_at, amount_unit, thickener_ml, thickener_name
                 FROM care_events
                 {clause} ORDER BY at DESC LIMIT ?
                 """,
@@ -1571,7 +1589,7 @@ class ReadingStore:
         async with self._connect() as db:
             cursor = await db.execute(
                 f"""SELECT id, account_id, at, kind, note, created_at, method, amount_ml, duration_min,
-                           dip_start_at, dip_end_at
+                           dip_start_at, dip_end_at, amount_unit, thickener_ml, thickener_name
                     FROM care_events {where}""",
                 params,
             )
@@ -1638,7 +1656,7 @@ class ReadingStore:
             return cursor.rowcount or 0
 
     def _row_to_care_event(self, row: tuple[Any, ...]) -> dict[str, Any]:
-        return {
+        event = {
             "id": int(row[0]),
             "account_id": int(row[1]),
             "at": row[2],
@@ -1650,7 +1668,16 @@ class ReadingStore:
             "duration_min": row[8] if len(row) > 8 else None,
             "dip_start_at": row[9] if len(row) > 9 else None,
             "dip_end_at": row[10] if len(row) > 10 else None,
+            "amount_unit": row[11] if len(row) > 11 else None,
+            "thickener_ml": row[12] if len(row) > 12 else None,
+            "thickener_name": row[13] if len(row) > 13 else None,
         }
+        stored_unit = event["amount_unit"]
+        converted = stored_amount_to_ml(event["amount_ml"], stored_unit)
+        if converted is not None:
+            event["amount_ml"] = converted
+            event["amount_unit"] = FEED_VOLUME_UNIT_ML
+        return event
 
     async def get_oxygen_challenges(
         self,

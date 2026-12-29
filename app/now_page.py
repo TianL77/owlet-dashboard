@@ -251,6 +251,15 @@ NOW_HEAD = """  <style>
     .feed-note { width: 100%; box-sizing: border-box; padding: 10px 12px;
       border: 1px solid var(--surface-line); border-radius: var(--radius-control);
       background: var(--surface); color: var(--ink); font-size: 13.5px; margin-bottom: 2px; }
+    .feed-ml-row { display: flex; align-items: center; gap: 8px; margin: 8px 0 4px; }
+    .feed-ml-row input[type="number"] { width: 6.2em; padding: 9px 10px;
+      border: 1px solid var(--surface-line); border-radius: var(--radius-control);
+      background: var(--surface); color: var(--ink); font: inherit; font-variant-numeric: tabular-nums; }
+    .feed-quick { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+    .feed-quick button { all: unset; cursor: pointer; font-size: 12px; font-weight: 600;
+      padding: 6px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+    .feed-topup { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--surface-line); }
+    .feed-check { display: flex; align-items: center; gap: 8px; font-size: 13.5px; margin: 8px 0; }
     .feed-amt-head { display: flex; justify-content: space-between; align-items: baseline;
       margin: 14px 0 6px; }
     .feed-amt-head .section-title { margin: 0; }
@@ -366,7 +375,14 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       return `${h}:${m} ${ap}`;
     };
     const esc = text => String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-    const eventMarkLabel = event => (event.kind === 'Dip note' && event.note) ? event.note : event.kind;
+    const eventMarkLabel = event => {
+      if (event.kind === 'Dip note' && event.note) return event.note;
+      if (event.kind === 'Feeding' && window.owletFormatFeedEvent) {
+        const summary = window.owletFormatFeedEvent(event);
+        return summary ? 'Feeding · ' + summary : event.kind;
+      }
+      return event.kind;
+    };
     let pollSeconds = 5;
     let deviceName = 'your little one';
     const capitalized = s => s.charAt(0).toUpperCase() + s.slice(1);
@@ -1267,31 +1283,41 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
     }
 
     // ---- feeds: first-class logging with amounts ----------------------------
-    const ML_PER_OZ = 29.5735;
-    const fmtOz = ml => {
-      const oz = Math.round((ml / ML_PER_OZ) * 2) / 2;
-      return (oz % 1 ? oz.toFixed(1) : String(oz)) + ' oz';
-    };
+    const FEED_UNITS = window.OWLET_FEED || {};
+    const feedAmountMl = feed => (window.owletFeedAmountMl ? window.owletFeedAmountMl(feed) : (feed && feed.amount_ml) || 0);
+    const fmtMl = feedOrMl => (window.owletFormatFeedMl ? window.owletFormatFeedMl(feedOrMl) : '');
     const feedsSince = ms => careEvents
       .filter(e => e.kind === 'Feeding' && e.x >= ms)
       .sort((a, b) => a.x - b.x);
     function feedTotalsText(feeds) {
-      const ml = feeds.reduce((a, f) => a + (f.amount_ml || 0), 0);
+      const ml = feeds.reduce((a, f) => a + (feedAmountMl(f) || 0), 0);
       const mins = feeds.reduce((a, f) => a + (f.duration_min || 0), 0);
       const parts = [];
-      if (ml) parts.push(fmtOz(ml));
+      if (ml) parts.push(fmtMl(ml) || (Math.round(ml) + ' ml'));
       if (mins) parts.push(Math.round(mins) + 'm nursed');
       return parts.join(' · ');
     }
     let feedType = localStorage.getItem('owletFeedType') || 'bottle';
-    let feedOz = Number(localStorage.getItem('owletFeedOz')) || 4;
+    let feedMl = window.owletDefaultFeedMl ? window.owletDefaultFeedMl() : (FEED_UNITS.defaultMl || 90);
     let feedMin = Number(localStorage.getItem('owletFeedMin')) || 15;
+    let feedTopUpOn = localStorage.getItem('owletFeedTopUp') === '1';
+    let feedTopUpMl = Number(localStorage.getItem('owletFeedTopUpMl')) || (FEED_UNITS.topUpDefaultMl || 50);
+    let feedThickenerOn = localStorage.getItem('owletFeedThickener') === '1';
+    let feedThickenerMl = Number(localStorage.getItem('owletFeedThickenerMl')) || (FEED_UNITS.thickenerDefaultMl || 5);
+    let feedThickenerName = localStorage.getItem('owletFeedThickenerName') || 'Nutilis';
 
     function feedWhatText(f) {
+      if (window.owletFormatFeedEvent) {
+        const summary = window.owletFormatFeedEvent(f);
+        return summary ? esc(summary) : (f.note ? esc(f.note) : 'feed');
+      }
       const note = f.note ? ' · ' + esc(f.note) : '';
-      if (f.method === 'nursing') return 'nursed' + (f.duration_min ? ' · ' + Math.round(f.duration_min) + 'm' : '') + note;
+      if (f.method === 'nursing') {
+        const topUp = feedAmountMl(f) ? ' · bottle top-up ' + (fmtMl(f) || '') : '';
+        return 'nursing' + (f.duration_min ? ' · ' + Math.round(f.duration_min) + ' min' : '') + topUp + note;
+      }
       if (f.method === 'solids') return 'solids' + note;
-      if (f.amount_ml) return 'bottle · ' + fmtOz(f.amount_ml) + note;
+      if (feedAmountMl(f)) return 'bottle · ' + (fmtMl(f) || '') + note;
       return f.note ? esc(f.note) : 'feed';
     }
     function feedHistoryRows() {
@@ -1310,10 +1336,13 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       }).join('');
     }
 
-    // One 24h track with a mark per feed — bottle dot sized by ounces, nursing
-    // ring sized by minutes, solids as a small square. The Huckleberry glance.
+    // One 24h track with a mark per feed — bottle dot sized by millilitres, nursing
+    // ring sized by minutes, solids as a small square. Combined nursing + top-up
+    // keeps the nursing ring and uses the top-up volume for the bottle overlay.
     function feedMarks(feeds, dayStartMs, x, cy) {
-      const maxMl = Math.max(...feeds.map(f => f.amount_ml || 0), 4 * ML_PER_OZ);
+      const refMl = FEED_UNITS.dotReferenceMl || 120;
+      const fallbackMl = FEED_UNITS.dotFallbackMl || 60;
+      const maxMl = Math.max(...feeds.map(f => feedAmountMl(f) || 0), refMl);
       return feeds.map(f => {
         const cx = x(f.x).toFixed(1);
         if (f.method === 'nursing') {
@@ -1323,7 +1352,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         if (f.method === 'solids') {
           return `<rect x="${(x(f.x) - 3.2).toFixed(1)}" y="${cy - 3.2}" width="6.4" height="6.4" rx="1.6" class="fm-solid"><title>${fmtClock(new Date(f.x))} — ${feedWhatText(f)}</title></rect>`;
         }
-        const r = (3 + 4.5 * Math.sqrt(Math.min(1, (f.amount_ml || 2 * ML_PER_OZ) / maxMl))).toFixed(1);
+        const r = (3 + 4.5 * Math.sqrt(Math.min(1, (feedAmountMl(f) || fallbackMl) / maxMl))).toFixed(1);
         return `<circle cx="${cx}" cy="${cy}" r="${r}" class="fm-bottle"><title>${fmtClock(new Date(f.x))} — ${feedWhatText(f)}</title></circle>`;
       }).join('');
     }
@@ -1353,17 +1382,55 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       const typeSeg = [['bottle', 'Bottle'], ['nursing', 'Nursing'], ['solids', 'Solids']]
         .map(([value, label]) => `<button type="button" data-ftype="${value}" class="${feedType === value ? 'sel' : ''}">${label}</button>`)
         .join('');
+      const minMl = FEED_UNITS.minMl || 10;
+      const maxMl = FEED_UNITS.maxMl || 240;
+      const stepMl = FEED_UNITS.stepMl || 5;
+      const topUpMin = FEED_UNITS.topUpMinMl || 5;
+      const thickMin = FEED_UNITS.thickenerMinMl || 1;
+      const thickMax = FEED_UNITS.thickenerMaxMl || 30;
+      const bottleQuick = (FEED_UNITS.quickAddMl || [30, 60, 90, 120, 150])
+        .map(ml => `<button type="button" data-feed-ml="${ml}">${ml} ml</button>`).join('');
+      const topUpQuick = (FEED_UNITS.topUpQuickAddMl || [20, 30, 50, 60, 90])
+        .map(ml => `<button type="button" data-topup-ml="${ml}">${ml} ml</button>`).join('');
+      const thickenerQuick = (FEED_UNITS.thickenerQuickNames || ['Nutilis', 'thickener'])
+        .map(name => `<button type="button" data-thickener-name="${name}">${name}</button>`).join('');
+      const thickenerBlock = `
+        <label class="feed-check"><input type="checkbox" id="feedThickenerOn" ${feedThickenerOn ? 'checked' : ''} /> Thickener</label>
+        ${feedThickenerOn ? `<div class="feed-ml-row">
+            <input type="number" id="feedThickenerMl" min="${thickMin}" max="${thickMax}" step="1" value="${feedThickenerMl}" />
+            <span>ml</span>
+            <input type="text" id="feedThickenerName" class="feed-note" maxlength="40" value="${esc(feedThickenerName)}" placeholder="Nutilis" />
+          </div>
+          <div class="feed-quick" id="feedThickenerQuick">${thickenerQuick}</div>` : ''}`;
       let amountBlock = '';
       if (feedType === 'bottle') {
-        amountBlock = `<div class="feed-amt-head"><h3 class="section-title">Amount</h3>
-            <b id="feedAmtOut">${feedOz % 1 ? feedOz.toFixed(1) : feedOz} oz</b></div>
-          <input type="range" id="feedAmt" class="feed-slider" min="0.5" max="8" step="0.5" value="${feedOz}" />
-          <div class="feed-slider-scale"><span>½ oz</span><span>4 oz</span><span>8 oz</span></div>`;
+        amountBlock = `<div class="feed-amt-head"><h3 class="section-title">Amount (ml)</h3>
+            <b id="feedAmtOut">${feedMl} ml</b></div>
+          <div class="feed-ml-row">
+            <input type="number" id="feedMlInput" min="${minMl}" max="${maxMl}" step="${stepMl}" value="${feedMl}" />
+            <span>ml</span>
+          </div>
+          <input type="range" id="feedAmt" class="feed-slider" min="${minMl}" max="${maxMl}" step="${stepMl}" value="${feedMl}" />
+          <div class="feed-slider-scale"><span>${minMl} ml</span><span>${Math.round((minMl + maxMl) / 2)} ml</span><span>${maxMl} ml</span></div>
+          <div class="feed-quick" id="feedQuickMl">${bottleQuick}</div>
+          ${thickenerBlock}`;
       } else if (feedType === 'nursing') {
         amountBlock = `<div class="feed-amt-head"><h3 class="section-title">Time on</h3>
             <b id="feedAmtOut">${feedMin} min</b></div>
           <input type="range" id="feedAmt" class="feed-slider" min="1" max="45" step="1" value="${feedMin}" />
-          <div class="feed-slider-scale"><span>1 min</span><span>20 min</span><span>45 min</span></div>`;
+          <div class="feed-slider-scale"><span>1 min</span><span>20 min</span><span>45 min</span></div>
+          <div class="feed-topup">
+            <label class="feed-check"><input type="checkbox" id="feedTopUpOn" ${feedTopUpOn ? 'checked' : ''} /> Bottle top-up (ml)</label>
+            ${feedTopUpOn ? `<div class="feed-amt-head"><h3 class="section-title">Top-up amount (ml)</h3>
+                <b id="feedTopUpOut">${feedTopUpMl} ml</b></div>
+              <div class="feed-ml-row">
+                <input type="number" id="feedTopUpInput" min="${topUpMin}" max="${maxMl}" step="${stepMl}" value="${feedTopUpMl}" />
+                <span>ml</span>
+              </div>
+              <input type="range" id="feedTopUpAmt" class="feed-slider" min="${topUpMin}" max="${maxMl}" step="${stepMl}" value="${feedTopUpMl}" />
+              <div class="feed-quick" id="feedTopUpQuick">${topUpQuick}</div>
+              ${thickenerBlock}` : ''}
+          </div>`;
       } else {
         amountBlock = `<h3 class="section-title" style="margin:14px 0 8px">What</h3>
           <input type="text" id="feedNote" class="feed-note" placeholder="oatmeal, pears… (optional)" maxlength="60" />`;
@@ -1376,7 +1443,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         <div class="flow-presets" id="feedTypes">${typeSeg}</div>
         ${amountBlock}
         <h3 class="section-title" style="margin:14px 0 8px">Note</h3>
-        <input type="text" id="feedCareNote" class="feed-note" placeholder="milk thickener, spit-up… (optional)" maxlength="60" />
+        <input type="text" id="feedCareNote" class="feed-note" placeholder="spit-up, extra top-up… (optional)" maxlength="60" />
         <div class="feed-logrow">
           <label>at <input type="datetime-local" id="feedTime" value="${localStamp}" /></label>
           <button class="o2-action" id="feedLog" type="button">Log feed</button>
@@ -1395,29 +1462,125 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         localStorage.setItem('owletFeedType', type);
         feedSheet();
       });
+      const setBottleMl = value => {
+        const clamped = window.owletClampFeedMl ? window.owletClampFeedMl(value) : Math.round(Number(value));
+        if (clamped == null) return;
+        feedMl = clamped;
+        localStorage.setItem('owletFeedMl', String(feedMl));
+        if (el('feedAmtOut')) el('feedAmtOut').textContent = feedMl + ' ml';
+        if (el('feedAmt')) el('feedAmt').value = String(feedMl);
+        if (el('feedMlInput')) el('feedMlInput').value = String(feedMl);
+      };
+      const setTopUpMl = value => {
+        const clamped = window.owletClampTopUpMl ? window.owletClampTopUpMl(value) : Math.round(Number(value));
+        if (clamped == null) return;
+        feedTopUpMl = clamped;
+        localStorage.setItem('owletFeedTopUpMl', String(feedTopUpMl));
+        if (el('feedTopUpOut')) el('feedTopUpOut').textContent = feedTopUpMl + ' ml';
+        if (el('feedTopUpAmt')) el('feedTopUpAmt').value = String(feedTopUpMl);
+        if (el('feedTopUpInput')) el('feedTopUpInput').value = String(feedTopUpMl);
+      };
       if (el('feedAmt')) el('feedAmt').addEventListener('input', event => {
         const amt = Number(event.target.value);
-        if (feedType === 'bottle') {
-          feedOz = amt;
-          localStorage.setItem('owletFeedOz', String(amt));
-          el('feedAmtOut').textContent = (amt % 1 ? amt.toFixed(1) : amt) + ' oz';
-        } else {
+        if (feedType === 'bottle') setBottleMl(amt);
+        else {
           feedMin = amt;
           localStorage.setItem('owletFeedMin', String(amt));
           el('feedAmtOut').textContent = amt + ' min';
         }
       });
+      if (el('feedMlInput')) el('feedMlInput').addEventListener('change', event => setBottleMl(event.target.value));
+      if (el('feedQuickMl')) el('feedQuickMl').addEventListener('click', event => {
+        const ml = event.target.dataset && event.target.dataset.feedMl;
+        if (ml) setBottleMl(ml);
+      });
+      if (el('feedTopUpOn')) el('feedTopUpOn').addEventListener('change', event => {
+        feedTopUpOn = !!event.target.checked;
+        localStorage.setItem('owletFeedTopUp', feedTopUpOn ? '1' : '0');
+        if (!feedTopUpOn) {
+          feedThickenerOn = false;
+          localStorage.setItem('owletFeedThickener', '0');
+        }
+        feedSheet();
+      });
+      if (el('feedTopUpAmt')) el('feedTopUpAmt').addEventListener('input', event => setTopUpMl(event.target.value));
+      if (el('feedTopUpInput')) el('feedTopUpInput').addEventListener('change', event => setTopUpMl(event.target.value));
+      if (el('feedTopUpQuick')) el('feedTopUpQuick').addEventListener('click', event => {
+        const ml = event.target.dataset && event.target.dataset.topupMl;
+        if (ml) setTopUpMl(ml);
+      });
+      if (el('feedThickenerOn')) el('feedThickenerOn').addEventListener('change', event => {
+        feedThickenerOn = !!event.target.checked;
+        localStorage.setItem('owletFeedThickener', feedThickenerOn ? '1' : '0');
+        feedSheet();
+      });
+      if (el('feedThickenerMl')) el('feedThickenerMl').addEventListener('change', event => {
+        const ml = Math.round(Number(event.target.value));
+        const min = FEED_UNITS.thickenerMinMl || 1;
+        const max = FEED_UNITS.thickenerMaxMl || 30;
+        if (ml >= min && ml <= max) {
+          feedThickenerMl = ml;
+          localStorage.setItem('owletFeedThickenerMl', String(ml));
+        }
+      });
+      if (el('feedThickenerName')) el('feedThickenerName').addEventListener('change', event => {
+        feedThickenerName = (event.target.value || '').trim() || 'Nutilis';
+        localStorage.setItem('owletFeedThickenerName', feedThickenerName);
+      });
+      if (el('feedThickenerQuick')) el('feedThickenerQuick').addEventListener('click', event => {
+        const name = event.target.dataset && event.target.dataset.thickenerName;
+        if (!name) return;
+        feedThickenerName = name;
+        localStorage.setItem('owletFeedThickenerName', name);
+        if (el('feedThickenerName')) el('feedThickenerName').value = name;
+      });
       el('feedLog').addEventListener('click', async () => {
         el('feedLog').disabled = true;
         const timeText = el('feedTime').value || localStamp;
         const at = new Date(timeText);
-        if (!Number.isFinite(at.getTime())) throw new Error('invalid feed time');
+        if (!Number.isFinite(at.getTime())) {
+          el('feedLog').disabled = false;
+          alert('Please choose a valid feed time.');
+          return;
+        }
         const payload = { kind: 'Feeding', at: at.toISOString(), method: feedType };
         const careNote = (el('feedCareNote') && el('feedCareNote').value.trim()) || '';
         const solidsNote = (el('feedNote') && el('feedNote').value.trim()) || '';
         payload.note = [solidsNote, careNote].filter(Boolean).join(' · ');
-        if (feedType === 'bottle') payload.amount_ml = Math.round(feedOz * ML_PER_OZ * 10) / 10;
-        else if (feedType === 'nursing') payload.duration_min = feedMin;
+        if (feedType === 'bottle') {
+          const amount = window.owletClampFeedMl ? window.owletClampFeedMl(el('feedMlInput') ? el('feedMlInput').value : feedMl) : feedMl;
+          if (amount == null) {
+            el('feedLog').disabled = false;
+            alert('Enter a bottle amount in whole millilitres.');
+            return;
+          }
+          payload.amount_ml = amount;
+        } else if (feedType === 'nursing') {
+          payload.duration_min = feedMin;
+          if (feedTopUpOn) {
+            const topUp = window.owletClampTopUpMl
+              ? window.owletClampTopUpMl(el('feedTopUpInput') ? el('feedTopUpInput').value : feedTopUpMl)
+              : feedTopUpMl;
+            if (topUp == null) {
+              el('feedLog').disabled = false;
+              alert('Enter the bottle top-up in whole millilitres.');
+              return;
+            }
+            payload.amount_ml = topUp;
+          }
+        }
+        if ((feedType === 'bottle' || (feedType === 'nursing' && feedTopUpOn)) && feedThickenerOn) {
+          const thickMl = Math.round(Number(el('feedThickenerMl') ? el('feedThickenerMl').value : feedThickenerMl));
+          const min = FEED_UNITS.thickenerMinMl || 1;
+          const max = FEED_UNITS.thickenerMaxMl || 30;
+          if (!(thickMl >= min && thickMl <= max)) {
+            el('feedLog').disabled = false;
+            alert('Enter the thickener amount in millilitres.');
+            return;
+          }
+          payload.thickener_ml = thickMl;
+          payload.thickener_name = ((el('feedThickenerName') && el('feedThickenerName').value) || feedThickenerName || 'Nutilis').trim();
+        }
         try {
           const response = await window.owletFetch('/api/events', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1524,13 +1687,25 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
           const match = /^today-dip-(\d+)$/.exec(prefix || '');
           if (match && dips[Number(match[1])]) {
             const dip = dips[Number(match[1])];
-            at = dip.minAt || dip.start;
-            start = dip.start.toISOString();
-            end = new Date(dip.end.getTime() + 5 * 60 * 1000).toISOString();
+            const bucketStart = dip.start.getTime();
+            const bucketEnd = dip.end.getTime() + 5 * 60 * 1000;
+            const resolved = notesApi.resolveAnchor
+              ? await notesApi.resolveAnchor(bucketStart, bucketEnd)
+              : null;
+            if (resolved) {
+              at = new Date(resolved.at);
+              start = resolved.dip_start_at;
+              end = resolved.dip_end_at;
+            } else {
+              at = dip.minAt || dip.start;
+              start = dip.start.toISOString();
+              end = new Date(bucketEnd).toISOString();
+            }
           }
-          if (notesApi.openForm) notesApi.openForm(openBtn, notesApi.formHtml(prefix, at.toISOString(), start, end, null));
+          const atIso = at.toISOString();
+          if (notesApi.openForm) notesApi.openForm(openBtn, notesApi.formHtml(prefix, atIso, start, end, null));
           else {
-            openBtn.insertAdjacentHTML('afterend', notesApi.formHtml(prefix, at.toISOString(), start, end, null));
+            openBtn.insertAdjacentHTML('afterend', notesApi.formHtml(prefix, atIso, start, end, null));
             const field = body.querySelector('textarea');
             if (field) field.focus();
           }
@@ -1567,15 +1742,17 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         const text = (form.querySelector('textarea').value || '').trim();
         if (!text) return;
         const id = form.getAttribute('data-note-id');
+        const notesApi = window.owletDipNotes;
         const payload = {
           kind: 'Dip note',
           note: text,
-          at: form.getAttribute('data-note-at') || new Date().toISOString(),
+          at: (notesApi && notesApi.timeFromForm ? notesApi.timeFromForm(form) : null)
+            || form.getAttribute('data-note-at') || new Date().toISOString(),
           dip_start_at: form.getAttribute('data-dip-start') || null,
           dip_end_at: form.getAttribute('data-dip-end') || null
         };
         const response = id
-          ? await window.owletFetch('/api/events/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: text }) })
+          ? await window.owletFetch('/api/events/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: text, at: payload.at, dip_start_at: payload.dip_start_at, dip_end_at: payload.dip_end_at }) })
           : await window.owletFetch('/api/events', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
         if (!response.ok) { alert('Could not save the note — try again.'); return; }
         await loadEvents();

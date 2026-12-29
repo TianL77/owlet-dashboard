@@ -18,6 +18,7 @@ from app.dip_notes import (
     resolve_dip_note_push_settings,
     stretch_covers_reading,
 )
+from app.feed_units import format_feed_ml, stored_amount_to_ml
 from app.models import OwletReading
 from app.notifications import NotificationEvent
 from app.oxygen_dips import find_raw_oxygen_dips, movement_source_from_prefs
@@ -426,12 +427,14 @@ class Poller:
             last_feed = max(
                 datetime.fromisoformat(str(e["at"])) for e in feeds
             ).astimezone(tz)
-            total_ml = sum(e.get("amount_ml") or 0 for e in feeds)
+            total_ml = sum(
+                stored_amount_to_ml(e.get("amount_ml"), e.get("amount_unit")) or 0
+                for e in feeds
+            )
             total_nursed = sum(e.get("duration_min") or 0 for e in feeds)
             amounts = []
             if total_ml:
-                ounces = round(total_ml / 29.5735 * 2) / 2
-                amounts.append(f"{ounces:g} oz")
+                amounts.append(format_feed_ml(total_ml))
             if total_nursed:
                 amounts.append(f"{round(total_nursed)}m nursed")
             amount_text = f" ({', '.join(amounts)})" if amounts else ""

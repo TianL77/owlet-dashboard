@@ -48,6 +48,7 @@ from app.dip_notes import (
     NOTE_MAX_CHARS,
     attach_notes_to_dip_dicts,
 )
+from app.feed_units import parse_feed_amount_ml, parse_thickener_ml, parse_thickener_name
 from app.mini_page import mini_page
 from app.night_page import render_night_page
 from app.now_page import render_now_page
@@ -1693,12 +1694,9 @@ def create_app(
         method = str(payload.get("method") or "").strip()
         if method not in ("", "bottle", "nursing", "solids"):
             method = ""
-        amount_ml = payload.get("amount_ml")
-        amount_ml = (
-            round(float(amount_ml), 1)
-            if isinstance(amount_ml, (int, float)) and 0 < float(amount_ml) <= 500
-            else None
-        )
+        amount_ml = parse_feed_amount_ml(payload)
+        thickener_ml = parse_thickener_ml(payload.get("thickener_ml"))
+        thickener_name = parse_thickener_name(payload.get("thickener_name"))
         duration_min = payload.get("duration_min")
         duration_min = (
             round(float(duration_min), 1)
@@ -1729,6 +1727,8 @@ def create_app(
                 duration_min=duration_min,
                 dip_start_at=dip_start_at if isinstance(dip_start_at, str) else None,
                 dip_end_at=dip_end_at if isinstance(dip_end_at, str) else None,
+                thickener_ml=thickener_ml,
+                thickener_name=thickener_name,
             )
         except (ValueError, OverflowError) as exc:   # Overflow: a moment UTC cannot hold
             raise HTTPException(status_code=400, detail="Invalid timestamp") from exc
