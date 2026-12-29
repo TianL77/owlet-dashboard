@@ -675,10 +675,25 @@ def build_dip_report(
             row for row in readings if day_start <= _as_utc(row.recorded_at) < day_end
         ]
     contains_backfill = any(is_backfill_reading(row) for row in day_readings)
+    from app.oxygen_dip_findings import build_key_findings
+    from app.oxygen_dip_flags import assess_dips_suspect_flags, suspect_start_keys
     from app.oxygen_dip_summary import build_executive_summary
 
+    flag_readings = day_readings if day_start is not None else readings
+    suspect_assessments = assess_dips_suspect_flags(
+        unfiltered_dips,
+        readings=readings,
+        care_events=care_events or [],
+        movement_source=movement_source,
+    )
+    listed_assessments = assess_dips_suspect_flags(
+        dips,
+        readings=readings,
+        care_events=care_events or [],
+        movement_source=movement_source,
+    )
     executive_summary = build_executive_summary(
-        readings=day_readings if day_start is not None else readings,
+        readings=flag_readings,
         dips=unfiltered_dips,
         listed_dips=dips,
         o2_warn=o2_warn,
@@ -688,10 +703,11 @@ def build_dip_report(
         day_start=day_start,
         day_end=day_end,
         movement_source=movement_source,
+        suspect_keys=suspect_start_keys(suspect_assessments),
     )
     live_listed = live_second_level_dips(dips)
     live_lowest = min((dip.lowest_oxygen for dip in live_listed), default=None)
-    return {
+    report = {
         "o2_warn": o2_warn,
         "o2_critical": o2_critical,
         "movement_source": movement_source,
@@ -710,7 +726,17 @@ def build_dip_report(
         "care_events": care_events or [],
         "dip_notes": _matched_dip_notes(dips, care_events or []),
         "unmatched_notes": _unmatched_dip_notes(dips, care_events or []),
+        "suspect_assessments": suspect_assessments,
+        "listed_suspect_assessments": listed_assessments,
+        "suspect_flags": [item.to_dict() for item in listed_assessments],
     }
+    report["key_findings"] = build_key_findings(
+        report=report,
+        tz=tz or UTC,
+        day_start=day_start,
+        day_end=day_end,
+    )
+    return report
 
 
 def _matched_dip_notes(
