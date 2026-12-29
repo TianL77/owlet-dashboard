@@ -11,6 +11,7 @@ import json
 from hashlib import sha256
 from pathlib import Path
 
+from app.feed_units import feed_units_boot_script
 from app.share import SHARE_MODE_BODY_CLASS, share_page_href
 
 # Pair the rendered shell with the matching stylesheet even when a browser,
@@ -36,6 +37,8 @@ THEME_RESOLVER = """<script>
   } catch (e) { document.documentElement.dataset.theme = 'light'; }
 })();
 </script>"""
+
+FEED_UNITS_JS = feed_units_boot_script()
 
 # Its own script: the share page has no shell but draws the same oxygen levels.
 OXYGEN_LEVELS_JS = """<script>
@@ -1696,6 +1699,7 @@ SHELL_JS = """<script>
   var DIP_NOTE_COOLDOWN_DEFAULT_SECONDS = 60;
   var DIP_NOTE_QUICK = ['Burping after feed', 'Spit up', 'Feeding', 'Handling'];
   var dipNoteCache = [];
+  var careEventCache = [];
   function dipNoteEndMs(dip) {
     return Date.parse(dip.recovery_at || dip.motion_at || dip.last_low_at || dip.end_at || dip.start_at);
   }
@@ -1743,11 +1747,64 @@ SHELL_JS = """<script>
   async function loadDipNotes() {
     try {
       var data = await window.owletFetch('/api/events?hours=336&limit=2000').then(function (r) { return r.json(); });
-      dipNoteCache = (data.events || []).filter(function (event) { return event.kind === DIP_NOTE_KIND; });
+      careEventCache = data.events || [];
+      dipNoteCache = careEventCache.filter(function (event) { return event.kind === DIP_NOTE_KIND; });
     } catch (error) {
       dipNoteCache = dipNoteCache || [];
+      careEventCache = careEventCache || [];
     }
     return dipNoteCache;
+  }
+  function isoToLocalInput(iso) {
+    var date = new Date(iso);
+    if (!isFinite(date.getTime())) return '';
+    var pad = function (n) { return String(n).padStart(2, '0'); };
+    return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate())
+      + 'T' + pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+  }
+  function localInputToIso(value) {
+    var date = new Date(value);
+    return isFinite(date.getTime()) ? date.toISOString() : '';
+  }
+  function noteTimeFromForm(form) {
+    var field = form && form.querySelector('[data-note-time]');
+    if (field && field.value) {
+      var iso = localInputToIso(field.value);
+      if (iso) return iso;
+    }
+    return (form && form.getAttribute('data-note-at')) || new Date().toISOString();
+  }
+  async function resolveDipNoteAnchor(windowStartMs, windowEndMs) {
+    var start = Number(windowStartMs);
+    var end = Number(windowEndMs);
+    if (!isFinite(start) || !isFinite(end) || end <= start) return null;
+    var center = new Date((start + end) / 2).toISOString();
+    var span = Math.max(15, Math.ceil((end - start) / 60000) + 20);
+    try {
+      var payload = await window.owletFetch(
+        '/api/oxygen-dips/window?around=' + encodeURIComponent(center) + '&span=' + span
+      ).then(function (r) { return r.json(); });
+      var dips = (payload && payload.dips) || [];
+      var best = null, bestOverlap = 0, bestDist = Infinity;
+      dips.forEach(function (dip) {
+        var dipStart = Date.parse(dip.start_at);
+        var dipEnd = Date.parse(dip.recovery_at || dip.motion_at || dip.last_low_at || dip.start_at);
+        if (!isFinite(dipStart) || !isFinite(dipEnd)) return;
+        var overlap = Math.max(0, Math.min(end, dipEnd) - Math.max(start, dipStart));
+        var dist = overlap > 0 ? 0 : (dipStart > end ? dipStart - end : start - dipEnd);
+        if (overlap > bestOverlap || (overlap === bestOverlap && dist < bestDist)) {
+          best = dip;
+          bestOverlap = overlap;
+          bestDist = dist;
+        }
+      });
+      if (!best) return null;
+      var at = best.start_at || best.lowest_oxygen_at;
+      var dipEndAt = best.recovery_at || best.motion_at || best.last_low_at || best.start_at;
+      return { at: at, dip_start_at: best.start_at, dip_end_at: dipEndAt, lowest_oxygen_at: best.lowest_oxygen_at };
+    } catch (error) {
+      return null;
+    }
   }
   function dipNoteFormHtml(prefix, atIso, startIso, endIso, existing) {
     if (SHARE_MODE) return '';
@@ -1755,11 +1812,14 @@ SHELL_JS = """<script>
       return '<button type="button" class="dip-note-chip" data-note-chip="' + escapeHtml(phrase) + '">'
         + escapeHtml(phrase) + '</button>';
     }).join('');
+    var timeValue = isoToLocalInput(atIso || '');
     return '<form class="dip-note-form" data-note-form="' + escapeHtml(prefix) + '"'
       + ' data-note-at="' + escapeHtml(atIso || '') + '"'
       + ' data-dip-start="' + escapeHtml(startIso || '') + '"'
       + ' data-dip-end="' + escapeHtml(endIso || '') + '"'
       + (existing ? ' data-note-id="' + existing.id + '"' : '') + '>'
+      + '<label class="dip-note-time">Time <input type="datetime-local" step="1" data-note-time value="'
+      + escapeHtml(timeValue) + '" /></label>'
       + '<div class="dip-note-chips">' + chips + '</div>'
       + '<textarea maxlength="' + NOTE_MAX_CHARS + '" placeholder="What was happening? e.g. burping after feed">'
       + escapeHtml(existing && existing.note ? existing.note : '') + '</textarea>'
@@ -1783,7 +1843,12 @@ SHELL_JS = """<script>
       : '<span class="dip-note-actions">'
         + '<button type="button" data-note-edit="' + note.id + '" data-note-prefix="' + escapeHtml(prefix) + '">Edit</button>'
         + '<button type="button" data-note-delete="' + note.id + '">Delete</button></span>';
-    return '<div class="dip-note"><span>' + escapeHtml(note.note || '') + '</span>' + actions + '</div>';
+    var clock = '';
+    try {
+      clock = new Date(note.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+    } catch (error) { clock = ''; }
+    var label = (clock ? clock + ' · ' : '') + (note.note || '');
+    return '<div class="dip-note"><span>' + escapeHtml(label) + '</span>' + actions + '</div>';
   }
   function openDipNoteForm(button, html) {
     var host = (button.closest && button.closest('.dip-note-actions')) || button;
@@ -1805,14 +1870,17 @@ SHELL_JS = """<script>
     var payload = {
       kind: DIP_NOTE_KIND,
       note: text,
-      at: form.getAttribute('data-note-at') || new Date().toISOString(),
+      at: noteTimeFromForm(form),
       dip_start_at: form.getAttribute('data-dip-start') || null,
       dip_end_at: form.getAttribute('data-dip-end') || null
     };
     var response = id
       ? await window.owletFetch('/api/events/' + id, {
           method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ note: text, at: payload.at })
+          body: JSON.stringify({
+            note: text, at: payload.at,
+            dip_start_at: payload.dip_start_at, dip_end_at: payload.dip_end_at
+          })
         })
       : await window.owletFetch('/api/events', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1834,8 +1902,30 @@ SHELL_JS = """<script>
     unmatched: unmatchedDipNotes,
     listHtml: dipNoteListHtml,
     formHtml: dipNoteFormHtml,
-    openForm: openDipNoteForm
+    openForm: openDipNoteForm,
+    resolveAnchor: resolveDipNoteAnchor,
+    timeFromForm: noteTimeFromForm
   };
+  function nearbyFeedHtml(startMs, endMs) {
+    var units = window.OWLET_FEED || {};
+    var kind = units.feedKind || 'Feeding';
+    var padMs = (units.nearDipMinutes || 30) * 60000;
+    var feeds = (careEventCache || []).filter(function (event) {
+      if (event.kind !== kind) return false;
+      var at = Date.parse(event.at);
+      if (!isFinite(at)) return false;
+      return at >= startMs - padMs && at <= endMs + padMs;
+    }).sort(function (a, b) { return Date.parse(a.at) - Date.parse(b.at); });
+    if (!feeds.length) return '';
+    var lines = feeds.map(function (feed) {
+      var summary = window.owletFormatFeedEvent ? window.owletFormatFeedEvent(feed) : '';
+      var clock = '';
+      try { clock = new Date(feed.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+      catch (error) { clock = ''; }
+      return escapeHtml([clock, summary || feed.method || 'feed'].filter(Boolean).join(' · '));
+    });
+    return '<div class="focus-dip-note">Nearby feeds: ' + lines.join('; ') + '</div>';
+  }
   function renderFocusDips(payload) {
     var box = byId('focusDips');
     if (!box) return;
@@ -1888,6 +1978,7 @@ SHELL_JS = """<script>
       var notes = (dip.notes && dip.notes.length) ? dip.notes : notesForWindow(dipNoteCache, startMs, endMs);
       var prefix = 'dip-' + String(dip.start_at || '');
       var noteBlock = dipNoteListHtml(notes, prefix);
+      noteBlock += nearbyFeedHtml(startMs, endMs);
       if (focusState && focusState.noteReady && focusState.notePrefix === prefix && !SHARE_MODE) {
         noteBlock += dipNoteFormHtml(prefix, dip.start_at, dip.start_at, dip.recovery_at || dip.last_low_at, null);
       }
@@ -2447,6 +2538,16 @@ def render_shell(
     body.share-mode #o2Action,
     body.share-mode #flowPresets,
     body.share-mode #feedTypes,
+    body.share-mode #feedAmt,
+    body.share-mode #feedMlInput,
+    body.share-mode #feedTopUpOn,
+    body.share-mode #feedTopUpAmt,
+    body.share-mode #feedTopUpInput,
+    body.share-mode #feedThickenerOn,
+    body.share-mode #feedThickenerMl,
+    body.share-mode #feedThickenerName,
+    body.share-mode .feed-quick,
+    body.share-mode .feed-topup,
     body.share-mode .feed-logrow,
     body.share-mode .dip-note-form,
     body.share-mode .dip-note-actions,
@@ -2683,8 +2784,9 @@ def render_shell(
               </div>
             </div>
             <div class="set-row">
-              <div class="set-lab"><b>Feed tracking</b><small>Log bottles, nursing, and solids — feeds
-                the Today chip, the evening report, and feed insights on Rhythms.</small></div>
+              <div class="set-lab"><b>Feed tracking</b><small>Log bottles in millilitres (ml), nursing in
+                minutes, and an optional bottle top-up after nursing — feeds the Today chip, the evening
+                report, and feed insights on Rhythms.</small></div>
               <select id="feedTrackingSetting">
                 <option value="on">On</option>
                 <option value="off">Off</option>
@@ -2911,6 +3013,7 @@ def render_shell(
   </div>
   <div id="toastRack" class="toast-rack" aria-live="polite"></div>
   {OXYGEN_LEVELS_JS}
+  {FEED_UNITS_JS}
   {share_boot}
   {SHELL_JS}
   {scripts}

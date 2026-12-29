@@ -683,7 +683,8 @@ RHYTHMS_SCRIPTS = """<script>
       if (!FEEDS) return '';
       const feeds = events.filter(e => e.kind === 'Feeding');
       if (feeds.length < 3) return '';
-      const ML_PER_OZ = 29.5735;
+      const FEED_UNITS = window.OWLET_FEED || {};
+      const feedMl = feed => (window.owletFeedAmountMl ? window.owletFeedAmountMl(feed) : (feed.amount_ml || 0));
       const byDay = new Map();
       feeds.forEach(f => {
         const d = new Date(f.t);
@@ -692,7 +693,7 @@ RHYTHMS_SCRIPTS = """<script>
         byDay.get(key).push(f);
       });
       const days = [...byDay.entries()].sort((a, b) => a[0] - b[0]).slice(-14);
-      const maxMl = Math.max(...feeds.map(f => f.amount_ml || 0), 4 * ML_PER_OZ);
+      const maxMl = Math.max(...feeds.map(f => feedMl(f) || 0), FEED_UNITS.dotReferenceMl || 120);
       const W = 288;
       const rows = days.map(([dayStart, list]) => {
         const date = new Date(dayStart);
@@ -706,21 +707,21 @@ RHYTHMS_SCRIPTS = """<script>
           if (f.method === 'solids') {
             return `<rect x="${(x(f.t) - 2.8).toFixed(1)}" y="7.2" width="5.6" height="5.6" rx="1.4" class="fm-solid">${title}</rect>`;
           }
-          const r = (2.6 + 4 * Math.sqrt(Math.min(1, (f.amount_ml || 2 * ML_PER_OZ) / maxMl))).toFixed(1);
+          const r = (2.6 + 4 * Math.sqrt(Math.min(1, (feedMl(f) || FEED_UNITS.dotFallbackMl || 60) / maxMl))).toFixed(1);
           return `<circle cx="${x(f.t).toFixed(1)}" cy="10" r="${r}" class="fm-bottle">${title}</circle>`;
         }).join('');
-        const ml = list.reduce((a, f) => a + (f.amount_ml || 0), 0);
-        const ozText = ml ? (Math.round((ml / ML_PER_OZ) * 2) / 2) + ' oz' : list.length + '×';
+        const ml = list.reduce((a, f) => a + (feedMl(f) || 0), 0);
+        const mlText = ml ? ((window.owletFormatFeedMl && window.owletFormatFeedMl(ml)) || (Math.round(ml) + ' ml')) : list.length + '×';
         return `<div class="feedmap-row">
           <span class="feedmap-day">${date.toLocaleDateString([], { weekday: 'short', day: 'numeric' })}</span>
           <svg viewBox="0 0 ${W} 20" preserveAspectRatio="none"><line x1="0" x2="${W}" y1="10" y2="10" class="fs-track"/>${marks}</svg>
-          <b class="feedmap-total">${ozText}</b>
+          <b class="feedmap-total">${mlText}</b>
         </div>`;
       }).join('');
       const perDay = days.map(([, list]) => list.length);
       const avgCount = Math.round(avg(perDay) * 10) / 10;
-      const dayOz = days.map(([, list]) => list.reduce((a, f) => a + (f.amount_ml || 0), 0)).filter(v => v > 0);
-      const avgOz = dayOz.length >= 2 ? Math.round((avg(dayOz) / ML_PER_OZ) * 2) / 2 : null;
+      const dayOz = days.map(([, list]) => list.reduce((a, f) => a + (feedMl(f) || 0), 0)).filter(v => v > 0);
+      const avgOz = dayOz.length >= 2 ? Math.round(avg(dayOz)) : null;
       const times = feeds.map(f => f.t).sort((a, b) => a - b);
       const gapsMs = [];
       for (let i = 1; i < times.length; i++) {
@@ -728,14 +729,14 @@ RHYTHMS_SCRIPTS = """<script>
         if (gap > 20 * 60000 && gap < 8 * 3600000) gapsMs.push(gap);
       }
       const gapText = gapsMs.length >= 3 ? fmtDur(median(gapsMs) / 1000) : null;
-      let note = `Averaging ${avgCount} feed${avgCount === 1 ? '' : 's'}${avgOz ? ` and ${avgOz} oz` : ''} a day`;
+      let note = `Averaging ${avgCount} feed${avgCount === 1 ? '' : 's'}${avgOz ? ` and ${avgOz} ml` : ''} a day`;
       note += gapText ? `, typically ~${gapText} apart.` : '.';
       return section('Feed rhythm',
         `<div class="tile card"><h3>When and how much, day by day</h3>
         <div class="feedmap-row feedmap-head"><span></span>
           <div class="drift-axis" style="margin:0"><span>12 AM</span><span>6 AM</span><span>12 PM</span><span>6 PM</span><span>12 AM</span></div><b></b></div>
         <div class="feedmap">${rows}</div>
-        <p>Dot size is the bottle's ounces; rings are nursing (sized by minutes); squares are solids.
+        <p>Dot size is the bottle volume in millilitres; rings are nursing (sized by minutes); squares are solids. Nursing with a bottle top-up still uses the nursing ring, and the top-up millilitres count toward the day total.
         ${note} Over weeks, feeds drifting into a pattern here usually shows up as steadier nights above.</p></div>`);
     }
 

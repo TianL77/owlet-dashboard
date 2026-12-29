@@ -349,6 +349,9 @@ async def test_pdf_uses_logged_feeds_and_labels_event_trace_axes(bundle):
     assert "Logged feeds from the care log" in text
     assert "estimated 3-hour anchors" not in text
     assert "Feed-cycle breakdown" in text
+    assert "Logged feeds" in text
+    assert "80 ml" in text
+    assert " oz" not in text
     # Event traces now carry start/end clocks and Y-axis min/max labels.
     assert "01:59:00" in text or "02:00:00" in text
     assert "O2 %" in text

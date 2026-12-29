@@ -359,6 +359,30 @@ NIGHT_SCRIPTS = """<script>
         + unmatchedHtml;
     }
 
+    function renderFeeds(win) {
+      const feeds = careEvents
+        .filter(event => event.kind === 'Feeding')
+        .filter(event => {
+          const at = Date.parse(event.at);
+          return Number.isFinite(at) && at >= win.start.getTime() && at < win.end.getTime();
+        })
+        .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+      if (!feeds.length) return '';
+      const rows = feeds.map(feed => {
+        const summary = window.owletFormatFeedEvent
+          ? window.owletFormatFeedEvent(feed)
+          : (feed.note || feed.method || 'feed');
+        return `<div class="event card"><time>${fmtClock(new Date(feed.at))}</time><span>${(window.owletEscapeHtml || String)(summary)}</span></div>`;
+      }).join('');
+      const totalMl = feeds.reduce((sum, feed) => sum + ((window.owletFeedAmountMl && window.owletFeedAmountMl(feed)) || 0), 0);
+      const totalMin = feeds.reduce((sum, feed) => sum + (feed.duration_min || 0), 0);
+      const bits = [];
+      if (totalMl) bits.push((window.owletFormatFeedMl && window.owletFormatFeedMl(totalMl)) || (Math.round(totalMl) + ' ml'));
+      if (totalMin) bits.push(Math.round(totalMin) + ' min nursed');
+      return `<section><h2 class="section-title">Feeds</h2><div class="events">${rows}</div>
+        ${bits.length ? `<p class="week-note">${bits.join(' · ')}</p>` : ''}</section>`;
+    }
+
     function renderWeek() {
       const bars = [];
       let maxSleep = 1;
@@ -436,7 +460,7 @@ NIGHT_SCRIPTS = """<script>
       }
       el('content').innerHTML = renderStats(stats, dips) + renderQuality(measurementQuality(buckets))
         + renderTimeline(win, buckets)
-        + renderEvents(dips) + renderWeek();
+        + renderEvents(dips) + renderFeeds(win) + renderWeek();
     }
 
     async function boot() {
@@ -475,9 +499,20 @@ NIGHT_SCRIPTS = """<script>
           const match = /^night-dip-(\d+)$/.exec(prefix || '');
           if (match && dips[Number(match[1])]) {
             const dip = dips[Number(match[1])];
-            at = dip.minAt || dip.start;
-            start = dip.start.toISOString();
-            end = new Date(dip.end.getTime() + BUCKET_SEC * 1000).toISOString();
+            const bucketStart = dip.start.getTime();
+            const bucketEnd = dip.end.getTime() + BUCKET_SEC * 1000;
+            const resolved = notesApi.resolveAnchor
+              ? await notesApi.resolveAnchor(bucketStart, bucketEnd)
+              : null;
+            if (resolved) {
+              at = new Date(resolved.at);
+              start = resolved.dip_start_at;
+              end = resolved.dip_end_at;
+            } else {
+              at = dip.minAt || dip.start;
+              start = dip.start.toISOString();
+              end = new Date(bucketEnd).toISOString();
+            }
           }
           if (notesApi.openForm) notesApi.openForm(openBtn, notesApi.formHtml(prefix, at.toISOString(), start, end, null));
           else {
@@ -520,15 +555,17 @@ NIGHT_SCRIPTS = """<script>
         const text = (form.querySelector('textarea').value || '').trim();
         if (!text) return;
         const id = form.getAttribute('data-note-id');
+        const notesApi = window.owletDipNotes;
         const payload = {
           kind: 'Dip note',
           note: text,
-          at: form.getAttribute('data-note-at') || new Date().toISOString(),
+          at: (notesApi && notesApi.timeFromForm ? notesApi.timeFromForm(form) : null)
+            || form.getAttribute('data-note-at') || new Date().toISOString(),
           dip_start_at: form.getAttribute('data-dip-start') || null,
           dip_end_at: form.getAttribute('data-dip-end') || null
         };
         const response = id
-          ? await window.owletFetch('/api/events/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: text }) })
+          ? await window.owletFetch('/api/events/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: text, at: payload.at, dip_start_at: payload.dip_start_at, dip_end_at: payload.dip_end_at }) })
           : await window.owletFetch('/api/events', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
         if (!response.ok) { alert('Could not save the note — try again.'); return; }
         const eventData = await window.owletFetch('/api/events?hours=336&limit=2000').then(r => r.json());
