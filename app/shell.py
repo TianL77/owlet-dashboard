@@ -537,6 +537,18 @@ SHELL_JS = """<script>
       var threshold = account && account.dashboard_preferences && account.dashboard_preferences.o2_alert_threshold;
       byId('o2AlertSetting').value = threshold ? String(threshold) : '';
     }
+    var dipPrefs = (account && account.dashboard_preferences) || {};
+    if (byId('dipNotePushSetting')) {
+      byId('dipNotePushSetting').value = dipPrefs.dip_note_push_enabled === false ? 'off' : 'on';
+    }
+    if (byId('dipNoteDurationSetting')) {
+      byId('dipNoteDurationSetting').value = String(
+        dipPrefs.dip_note_min_duration_seconds || DIP_NOTE_MIN_DURATION_DEFAULT_SECONDS);
+    }
+    if (byId('dipNoteCooldownSetting')) {
+      byId('dipNoteCooldownSetting').value = String(
+        dipPrefs.dip_note_cooldown_seconds || DIP_NOTE_COOLDOWN_DEFAULT_SECONDS);
+    }
     if (byId('o2WarnSetting') && document.activeElement !== byId('o2WarnSetting')
         && document.activeElement !== byId('o2CritSetting')) {
       var tiers = window.owletO2(account && account.dashboard_preferences);
@@ -765,7 +777,8 @@ SHELL_JS = """<script>
     var choices = byId('pushChoices'), choiceStatus = byId('pushChoiceStatus');
     var choiceInputs = {
       battery: byId('pushBatteryChoice'), base_power: byId('pushPowerChoice'),
-      oxygen: byId('pushOxygenChoice'), monitoring: byId('pushMonitoringChoice')
+      oxygen: byId('pushOxygenChoice'), monitoring: byId('pushMonitoringChoice'),
+      dip_note: byId('pushDipNoteChoice')
     };
     var choiceNames = Object.keys(choiceInputs);
     var hasPolicyUI = choices && choiceNames.every(function (name) { return choiceInputs[name]; });
@@ -836,7 +849,7 @@ SHELL_JS = """<script>
         (guideOn ? 'Send test' : 'Enable alerts');
       if (guideSkip) guideSkip.textContent = guideOn ? 'Done' : 'Not now';
       say(subscribed
-        ? 'On for this device. Alerts use generic text with no readings; open the dashboard for details.'
+        ? 'On for this device. Most alerts use generic text; dip annotation prompts include the dip time, lowest O₂ and duration so you can add a note.'
         : 'Get device alerts such as low sock battery even when the dashboard is closed.');
     }
     function supported() {
@@ -1079,6 +1092,15 @@ SHELL_JS = """<script>
   });
   if (byId('feedTrackingSetting')) byId('feedTrackingSetting').addEventListener('change', function (event) {
     patchSelectedAccount({ dashboard_preferences: { feed_tracking: event.target.value === 'on' } });
+  });
+  if (byId('dipNotePushSetting')) byId('dipNotePushSetting').addEventListener('change', function (event) {
+    patchSelectedAccount({ dashboard_preferences: { dip_note_push_enabled: event.target.value === 'on' } });
+  });
+  if (byId('dipNoteDurationSetting')) byId('dipNoteDurationSetting').addEventListener('change', function (event) {
+    patchSelectedAccount({ dashboard_preferences: { dip_note_min_duration_seconds: Number(event.target.value) } });
+  });
+  if (byId('dipNoteCooldownSetting')) byId('dipNoteCooldownSetting').addEventListener('change', function (event) {
+    patchSelectedAccount({ dashboard_preferences: { dip_note_cooldown_seconds: Number(event.target.value) } });
   });
   if (byId('babyPronounsSetting')) byId('babyPronounsSetting').addEventListener('change', function (event) {
     patchSelectedAccount({ dashboard_preferences: { baby_pronouns: event.target.value } });
@@ -1667,6 +1689,153 @@ SHELL_JS = """<script>
       + '<span class="awake">Awake</span><span class="inactive">Inactive</span>'
       + '</div></div>';
   }
+  var DIP_NOTE_KIND = 'Dip note';
+  var NOTE_MATCH_TOLERANCE_MS = 120000;
+  var NOTE_MAX_CHARS = 500;
+  var DIP_NOTE_MIN_DURATION_DEFAULT_SECONDS = 10;
+  var DIP_NOTE_COOLDOWN_DEFAULT_SECONDS = 60;
+  var DIP_NOTE_QUICK = ['Burping after feed', 'Spit up', 'Feeding', 'Handling'];
+  var dipNoteCache = [];
+  function dipNoteEndMs(dip) {
+    return Date.parse(dip.recovery_at || dip.motion_at || dip.last_low_at || dip.end_at || dip.start_at);
+  }
+  function noteDistanceMs(at, startMs, endMs) {
+    if (at >= startMs && at <= endMs) return 0;
+    return at < startMs ? startMs - at : at - endMs;
+  }
+  function notesForWindow(notes, startMs, endMs) {
+    return (notes || []).filter(function (note) {
+      if (note.kind !== DIP_NOTE_KIND) return false;
+      var at = Date.parse(note.at);
+      if (!Number.isFinite(at)) return false;
+      return noteDistanceMs(at, startMs, endMs) <= NOTE_MATCH_TOLERANCE_MS;
+    });
+  }
+  function assignDipNotes(notes, windows) {
+    var attached = (windows || []).map(function () { return []; });
+    var unmatched = [];
+    (notes || []).forEach(function (note) {
+      if (note.kind !== DIP_NOTE_KIND) return;
+      var at = Date.parse(note.at);
+      if (!Number.isFinite(at)) {
+        unmatched.push(note);
+        return;
+      }
+      var best = -1, bestDist = null, bestStart = null;
+      (windows || []).forEach(function (window, index) {
+        var distance = noteDistanceMs(at, window.start, window.end);
+        if (distance > NOTE_MATCH_TOLERANCE_MS) return;
+        if (bestDist == null || distance < bestDist
+            || (distance === bestDist && window.start < bestStart)) {
+          best = index;
+          bestDist = distance;
+          bestStart = window.start;
+        }
+      });
+      if (best < 0) unmatched.push(note);
+      else attached[best].push(note);
+    });
+    return { attached: attached, unmatched: unmatched };
+  }
+  function unmatchedDipNotes(notes, windows) {
+    return assignDipNotes(notes, windows).unmatched;
+  }
+  async function loadDipNotes() {
+    try {
+      var data = await window.owletFetch('/api/events?hours=336&limit=2000').then(function (r) { return r.json(); });
+      dipNoteCache = (data.events || []).filter(function (event) { return event.kind === DIP_NOTE_KIND; });
+    } catch (error) {
+      dipNoteCache = dipNoteCache || [];
+    }
+    return dipNoteCache;
+  }
+  function dipNoteFormHtml(prefix, atIso, startIso, endIso, existing) {
+    if (SHARE_MODE) return '';
+    var chips = DIP_NOTE_QUICK.map(function (phrase) {
+      return '<button type="button" class="dip-note-chip" data-note-chip="' + escapeHtml(phrase) + '">'
+        + escapeHtml(phrase) + '</button>';
+    }).join('');
+    return '<form class="dip-note-form" data-note-form="' + escapeHtml(prefix) + '"'
+      + ' data-note-at="' + escapeHtml(atIso || '') + '"'
+      + ' data-dip-start="' + escapeHtml(startIso || '') + '"'
+      + ' data-dip-end="' + escapeHtml(endIso || '') + '"'
+      + (existing ? ' data-note-id="' + existing.id + '"' : '') + '>'
+      + '<div class="dip-note-chips">' + chips + '</div>'
+      + '<textarea maxlength="' + NOTE_MAX_CHARS + '" placeholder="What was happening? e.g. burping after feed">'
+      + escapeHtml(existing && existing.note ? existing.note : '') + '</textarea>'
+      + '<div class="dip-note-actions">'
+      + '<button type="submit">' + (existing ? 'Save note' : 'Add note') + '</button>'
+      + (existing ? '<button type="button" data-note-delete="' + existing.id + '">Delete</button>' : '')
+      + '</div></form>';
+  }
+  function dipNoteListHtml(notes, prefix) {
+    if (!notes || !notes.length) {
+      return SHARE_MODE ? '' : '<div class="dip-note-actions"><button type="button" data-note-open="'
+        + escapeHtml(prefix) + '">Add note</button></div>';
+    }
+    return '<div class="dip-note-list">' + notes.map(function (note) {
+      return dipNoteItemHtml(note, prefix);
+    }).join('') + (SHARE_MODE ? '' : '<div class="dip-note-actions"><button type="button" data-note-open="'
+      + escapeHtml(prefix) + '">Add note</button></div>') + '</div>';
+  }
+  function dipNoteItemHtml(note, prefix) {
+    var actions = SHARE_MODE ? ''
+      : '<span class="dip-note-actions">'
+        + '<button type="button" data-note-edit="' + note.id + '" data-note-prefix="' + escapeHtml(prefix) + '">Edit</button>'
+        + '<button type="button" data-note-delete="' + note.id + '">Delete</button></span>';
+    return '<div class="dip-note"><span>' + escapeHtml(note.note || '') + '</span>' + actions + '</div>';
+  }
+  function openDipNoteForm(button, html) {
+    var host = (button.closest && button.closest('.dip-note-actions')) || button;
+    host.insertAdjacentHTML('afterend', html);
+    host.hidden = true;
+    button.hidden = true;
+    var form = host.parentElement && host.parentElement.querySelector('form[data-note-form]:last-of-type');
+    var field = form && form.querySelector('textarea');
+    if (!field) {
+      var root = button.closest('#focusDips') || button.closest('#sheetBody') || button.closest('#content') || document;
+      field = root.querySelector('form[data-note-form] textarea');
+    }
+    if (field) field.focus();
+  }
+  async function saveDipNote(form) {
+    var text = (form.querySelector('textarea').value || '').trim().slice(0, NOTE_MAX_CHARS);
+    if (!text) return;
+    var id = form.getAttribute('data-note-id');
+    var payload = {
+      kind: DIP_NOTE_KIND,
+      note: text,
+      at: form.getAttribute('data-note-at') || new Date().toISOString(),
+      dip_start_at: form.getAttribute('data-dip-start') || null,
+      dip_end_at: form.getAttribute('data-dip-end') || null
+    };
+    var response = id
+      ? await window.owletFetch('/api/events/' + id, {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ note: text, at: payload.at })
+        })
+      : await window.owletFetch('/api/events', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+    if (!response.ok) throw new Error(String(response.status));
+    await loadDipNotes();
+  }
+  async function deleteDipNote(id) {
+    await window.owletFetch('/api/events/' + id, { method: 'DELETE' });
+    await loadDipNotes();
+  }
+  window.owletDipNotes = {
+    kind: DIP_NOTE_KIND,
+    load: loadDipNotes,
+    cache: function () { return dipNoteCache; },
+    forWindow: notesForWindow,
+    assign: assignDipNotes,
+    unmatched: unmatchedDipNotes,
+    listHtml: dipNoteListHtml,
+    formHtml: dipNoteFormHtml,
+    openForm: openDipNoteForm
+  };
   function renderFocusDips(payload) {
     var box = byId('focusDips');
     if (!box) return;
@@ -1714,7 +1883,15 @@ SHELL_JS = """<script>
           ? '<div class="focus-dip-note">Includes ' + dip.elevated_movement_seconds
             + 's of elevated movement while O₂ stayed below ' + warn + '%.</div>'
           : '');
-      return '<article class="focus-dip card">'
+      var startMs = Date.parse(dip.start_at);
+      var endMs = dipNoteEndMs(dip);
+      var notes = (dip.notes && dip.notes.length) ? dip.notes : notesForWindow(dipNoteCache, startMs, endMs);
+      var prefix = 'dip-' + String(dip.start_at || '');
+      var noteBlock = dipNoteListHtml(notes, prefix);
+      if (focusState && focusState.noteReady && focusState.notePrefix === prefix && !SHARE_MODE) {
+        noteBlock += dipNoteFormHtml(prefix, dip.start_at, dip.start_at, dip.recovery_at || dip.last_low_at, null);
+      }
+      return '<article class="focus-dip card" data-note-prefix="' + escapeHtml(prefix) + '">'
         + '<header><b>' + focusClockSeconds(dip.start_at) + '</b>'
         + '<span>recovered ' + escapeHtml(recovery) + '</span>'
         + '<span class="depth">' + Number(dip.lowest_oxygen).toFixed(1) + '%</span></header>'
@@ -1723,10 +1900,24 @@ SHELL_JS = """<script>
         + ' · gap to next ' + gap + ' · movement ' + escapeHtml(move)
         + ' · ' + escapeHtml(sleep) + '</p>'
         + focusDipOverlayChart(dip, rows, warn, critical)
-        + motionNote + backfill + '</article>';
+        + motionNote + backfill + noteBlock + '</article>';
     }).join('');
+    var unmatched = (payload && payload.unmatched_notes) || unmatchedDipNotes(
+      dipNoteCache,
+      dips.map(function (dip) { return { start: Date.parse(dip.start_at), end: dipNoteEndMs(dip) }; })
+    );
+    var unmatchedHtml = unmatched.length
+      ? '<div class="dip-note-list"><b>Other notes in this window</b>'
+        + unmatched.map(function (note) {
+          return dipNoteItemHtml(note, 'unmatched-' + note.id);
+        }).join('') + '</div>'
+      : '';
+    var generalForm = SHARE_MODE ? ''
+      : '<div class="dip-note-actions"><button type="button" data-note-open="window">Add note at this time</button></div>'
+        + (focusState && focusState.noteReady && focusState.notePrefix === 'window'
+          ? dipNoteFormHtml('window', new Date(focusState.center).toISOString(), '', '', null) : '');
     box.innerHTML = '<h3 class="focus-dips-title">Individual raw dips below ' + warn + '%</h3>'
-      + filterBar + cards;
+      + filterBar + cards + unmatchedHtml + generalForm;
   }
   function renderFocusCharts() {
     var rows = focusState.rows;
@@ -1809,20 +2000,54 @@ SHELL_JS = """<script>
         if (focusState !== requested) return;   // closed or changed meanwhile
         focusState.rows = pair[0] || [];
         focusState.dipPayload = pair[1] || { dips: [] };
-        renderFocusCharts();
-        renderFocusDips(focusState.dipPayload);
+        loadDipNotes().then(function () {
+          if (focusState !== requested) return;
+          renderFocusCharts();
+          if (focusState.noteReady) chooseNotePrefixForFocus();
+          renderFocusDips(focusState.dipPayload);
+          if (focusState.noteReady) {
+            var box = byId('focusDips');
+            var field = box && box.querySelector('textarea');
+            if (field) field.focus();
+          }
+        });
       })
       .catch(function () {
         if (focusState === requested) byId('focusCharts').innerHTML = '<div class="focus-empty">Could not load this window.</div>';
       });
   }
-  function openFocus(centerMs, spanMin, label) {
+  function chooseNotePrefixForFocus() {
+    if (!focusState) return;
+    var dips = (focusState.dipPayload && focusState.dipPayload.dips) || [];
+    var best = null, bestDist = Infinity;
+    dips.forEach(function (dip) {
+      var start = Date.parse(dip.start_at);
+      var end = dipNoteEndMs(dip);
+      if (!Number.isFinite(start) || !Number.isFinite(end)) return;
+      var distance = noteDistanceMs(focusState.center, start, end);
+      if (distance < bestDist) {
+        bestDist = distance;
+        best = dip;
+      }
+    });
+    focusState.notePrefix = best ? ('dip-' + String(best.start_at || '')) : 'window';
+  }
+  function openFocus(centerMs, spanMin, label, noteReady) {
     focusState = {
       center: centerMs, span: spanMin, label: label || '', rows: [],
-      minDurationSeconds: 0, dipPayload: null
+      minDurationSeconds: 0, dipPayload: null,
+      noteReady: !!noteReady, notePrefix: noteReady ? 'window' : ''
     };
     byId('focusBackdrop').hidden = false;
     renderFocus();
+  }
+  function openFocusFromQuery() {
+    var params = new URLSearchParams(window.location.search);
+    if (!params.has('focus') || !byId('focusBackdrop')) return;
+    var center = Date.parse(params.get('focus'));
+    if (!Number.isFinite(center)) return;
+    var span = Number(params.get('span')) || 45;
+    openFocus(center, Math.min(360, Math.max(15, span)), params.get('label') || '', params.get('note') === '1');
   }
   if (byId('focusBackdrop')) {
     byId('focusClose').addEventListener('click', closeFocus);
@@ -1840,9 +2065,55 @@ SHELL_JS = """<script>
     });
     byId('focusDips').addEventListener('click', function (event) {
       var button = event.target.closest && event.target.closest('button[data-min-duration]');
-      if (!button || !focusState) return;
-      focusState.minDurationSeconds = Number(button.dataset.minDuration) || 0;
-      renderFocusDips(focusState.dipPayload || { dips: [] });
+      if (button && focusState) {
+        focusState.minDurationSeconds = Number(button.dataset.minDuration) || 0;
+        renderFocusDips(focusState.dipPayload || { dips: [] });
+        return;
+      }
+      if (SHARE_MODE || !focusState) return;
+      var openBtn = event.target.closest && event.target.closest('[data-note-open]');
+      if (openBtn) {
+        focusState.noteReady = true;
+        focusState.notePrefix = openBtn.getAttribute('data-note-open') || 'window';
+        renderFocusDips(focusState.dipPayload || { dips: [] });
+        var field = byId('focusDips').querySelector('textarea');
+        if (field) field.focus();
+        return;
+      }
+      var chip = event.target.closest && event.target.closest('[data-note-chip]');
+      if (chip) {
+        var form = chip.closest('form');
+        var area = form && form.querySelector('textarea');
+        if (area) area.value = chip.getAttribute('data-note-chip') || '';
+        return;
+      }
+      var editBtn = event.target.closest && event.target.closest('[data-note-edit]');
+      if (editBtn) {
+        var note = dipNoteCache.find(function (item) { return String(item.id) === String(editBtn.getAttribute('data-note-edit')); });
+        var prefix = editBtn.getAttribute('data-note-prefix') || 'window';
+        var host = editBtn.closest('.focus-dip') || byId('focusDips');
+        if (note && host) {
+          host.insertAdjacentHTML('beforeend', dipNoteFormHtml(prefix, note.at, note.dip_start_at || '', note.dip_end_at || '', note));
+          var editField = host.querySelector('form[data-note-form] textarea');
+          if (editField) editField.focus();
+        }
+        return;
+      }
+      var deleteBtn = event.target.closest && event.target.closest('[data-note-delete]');
+      if (deleteBtn) {
+        deleteDipNote(deleteBtn.getAttribute('data-note-delete')).then(function () {
+          renderFocus();
+        }).catch(function () { alert('Could not delete the note — try again.'); });
+      }
+    });
+    byId('focusDips').addEventListener('submit', function (event) {
+      var form = event.target.closest && event.target.closest('form[data-note-form]');
+      if (!form || SHARE_MODE) return;
+      event.preventDefault();
+      saveDipNote(form).then(function () {
+        if (focusState) focusState.noteReady = false;
+        renderFocus();
+      }).catch(function () { alert('Could not save the note — try again.'); });
     });
     byId('focusCharts').addEventListener('pointermove', focusScrub);
     byId('focusCharts').addEventListener('pointerdown', focusScrub);
@@ -1859,8 +2130,10 @@ SHELL_JS = """<script>
       if (!Number.isFinite(center)) return;
       event.preventDefault();
       var span = Number(url.searchParams.get('span')) || 45;
-      openFocus(center, Math.min(360, Math.max(15, span)), url.searchParams.get('label') || '');
+      openFocus(center, Math.min(360, Math.max(15, span)), url.searchParams.get('label') || '',
+        url.searchParams.get('note') === '1');
     });
+    openFocusFromQuery();
   }
   function focusScrub(event) {
     if (!focusState || !focusState.rows.length) return;
@@ -2174,7 +2447,12 @@ def render_shell(
     body.share-mode #o2Action,
     body.share-mode #flowPresets,
     body.share-mode #feedTypes,
-    body.share-mode .feed-logrow { display: none !important; }
+    body.share-mode .feed-logrow,
+    body.share-mode .dip-note-form,
+    body.share-mode .dip-note-actions,
+    body.share-mode [data-note-open],
+    body.share-mode [data-note-edit],
+    body.share-mode [data-note-delete] { display: none !important; }
   </style>"""
     home_href = share_page_href(share_base, "/")
     data_href = share_page_href(share_base, "/data")
@@ -2440,10 +2718,38 @@ def render_shell(
                 <label><input type="checkbox" id="pushPowerChoice"> Base Station power loss</label>
                 <label><input type="checkbox" id="pushOxygenChoice"> Owlet low or critical oxygen</label>
                 <label><input type="checkbox" id="pushMonitoringChoice"> Monitoring interrupted</label>
+                <label><input type="checkbox" id="pushDipNoteChoice"> O₂ dip annotation prompts</label>
                 <small id="pushChoiceStatus" aria-live="polite"></small>
                 <small>These choices apply to this device only. Repeats are limited to every 2 minutes
                   for oxygen and 5 minutes for interruptions. Keep Owlet's own alerts on; push can be late or missed.</small>
               </fieldset>
+            </div>
+            <div class="set-row">
+              <div class="set-lab"><b>Dip annotation prompts</b><small>Phone prompt after a live O₂ stretch so you can note context such as burping or spit-up. This is not a medical alarm — keep the Owlet Base Station alarm on.</small></div>
+              <select id="dipNotePushSetting">
+                <option value="on">On</option>
+                <option value="off">Off</option>
+              </select>
+            </div>
+            <div class="set-row">
+              <div class="set-lab"><b>Annotation prompt duration</b><small>Wait until a live stretch lasts at least this long before prompting.</small></div>
+              <select id="dipNoteDurationSetting">
+                <option value="5">5 seconds</option>
+                <option value="10">10 seconds</option>
+                <option value="15">15 seconds</option>
+                <option value="20">20 seconds</option>
+                <option value="30">30 seconds</option>
+                <option value="45">45 seconds</option>
+              </select>
+            </div>
+            <div class="set-row">
+              <div class="set-lab"><b>Annotation prompt cooldown</b><small>Minimum gap before a new stretch can send another prompt. The same stretch updates one notification.</small></div>
+              <select id="dipNoteCooldownSetting">
+                <option value="30">30 seconds</option>
+                <option value="60">1 minute</option>
+                <option value="120">2 minutes</option>
+                <option value="300">5 minutes</option>
+              </select>
             </div>
             <div class="set-row">
               <div class="set-lab"><b>Oxygen colour thresholds</b><small id="o2TierHint">Where an oxygen

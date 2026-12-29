@@ -7,7 +7,7 @@ const source = fs.readFileSync(require.resolve('../app/pwa.py'), 'utf8');
 const worker = source.split('SERVICE_WORKER_JS = """')[1].split('""".strip()')[0];
 const origin = 'https://owlet.example';
 
-async function click(tabs) {
+async function click(tabs, target = '/share/irrelevant') {
   const calls = [];
   const handlers = {};
   const self = {
@@ -20,6 +20,10 @@ async function click(tabs) {
             if (closed) throw Error('tab closed');
             calls.push(['focus', path]);
           },
+          async navigate(next) {
+            calls.push(['navigate', next]);
+            return this;
+          },
         }));
       },
       async openWindow(path) {calls.push(['open', path]);},
@@ -28,7 +32,7 @@ async function click(tabs) {
   vm.runInNewContext(worker, {self, URL});
   let waiting;
   handlers.notificationclick({
-    notification: {close() {calls.push(['close']);}, data: {url:'/share/irrelevant'}},
+    notification: {close() {calls.push(['close']);}, data: {url: target}},
     waitUntil(promise) {waiting = promise;},
   });
   await waiting;
@@ -44,4 +48,15 @@ test('notification click opens the fixed dashboard root without a suitable tab',
   assert.deepEqual(await click([['/share/redacted'], ['/login'], ['https://other.example/']]),
     [['close'], ['open', '/']]);
   assert.deepEqual(await click([['/data', true]]), [['close'], ['open', '/']]);
+});
+
+test('annotation prompt click opens the dip deep link and rejects foreign targets', async () => {
+  const deep = '/?focus=2026-07-02T06%3A00%3A10%2B00%3A00&span=45&label=Dip+to+84%25&note=1';
+  assert.deepEqual(await click([['/rhythms']], deep),
+    [['close'], ['navigate', deep], ['focus', '/rhythms']]);
+  assert.deepEqual(await click([], deep), [['close'], ['open', deep]]);
+  assert.deepEqual(await click([], 'https://evil.example/?focus=2026-07-02T06:00:10Z&note=1'),
+    [['close'], ['open', '/']]);
+  assert.deepEqual(await click([], '/share/token/?focus=2026-07-02T06:00:10Z&note=1'),
+    [['close'], ['open', '/']]);
 });

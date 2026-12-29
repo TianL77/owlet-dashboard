@@ -14,7 +14,7 @@ async function boot({installed = true, ios = false, native = false, supported = 
   const ids = {};
   const requests = [];
   const openedSettings = [];
-  const policy = {battery:true, base_power:true, oxygen:false, monitoring:false};
+  const policy = {battery:true, base_power:true, oxygen:false, monitoring:false, dip_note:false};
   let permissions = 0;
   const element = id => ids[id] ??= {
     hidden: true, disabled: false, classList: {toggle() {}}, setAttribute() {},
@@ -204,6 +204,7 @@ test('Push choices persist independently and restore confirmed values on save fa
     assert.equal(power.checked, true);
     assert.equal(app.element('pushOxygenChoice').checked, false);
     assert.equal(app.element('pushMonitoringChoice').checked, false);
+    assert.equal(app.element('pushDipNoteChoice').checked, false);
     battery.checked = false;
     app.element('pushChoices').change({target:battery});
     assert.equal(app.element('pushChoices').disabled, true);

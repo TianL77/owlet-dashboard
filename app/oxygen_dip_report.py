@@ -15,6 +15,11 @@ from fpdf.enums import XPos, YPos
 
 from app.analytics import MOVEMENT_AWAKE_THRESHOLD
 from app.models import OwletReading
+from app.dip_notes import (
+    PDF_NOTE_PREFIX,
+    PDF_UNMATCHED_NOTES_TITLE,
+    format_note_text,
+)
 from app.oxygen_dips import (
     BACKFILL_AVERAGE_WINDOW_SECONDS,
     DIP_TRACE_PAD_SECONDS,
@@ -835,11 +840,57 @@ def _wrap_cell_lines(pdf: _DipReportPDF, text: str, width: float) -> list[str]:
     return clipped or [""]
 
 
+def _pdf_safe(text: str) -> str:
+    return str(text).encode("latin-1", "replace").decode("latin-1")
+
+
+def _draw_unmatched_notes(pdf: _DipReportPDF, report: dict[str, Any], tz: tzinfo) -> None:
+    unmatched = report.get("unmatched_notes") or []
+    if not unmatched:
+        return
+    pdf.ln(2)
+    pdf.set_font("Helvetica", "B", 10)
+    pdf.set_text_color(20, 20, 20)
+    pdf.cell(0, 6, PDF_UNMATCHED_NOTES_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    for note in unmatched:
+        clock = ""
+        stamp = note.get("at")
+        if isinstance(stamp, str) and stamp:
+            try:
+                clock = format_clock(
+                    datetime.fromisoformat(stamp.replace("Z", "+00:00")), tz
+                )
+            except ValueError:
+                clock = ""
+        text = format_note_text([note])
+        line = f"{clock}  {text}".strip() if clock else text
+        _draw_note_line(pdf, line)
+
+
+def _draw_note_line(pdf: _DipReportPDF, text: str) -> None:
+    cleaned = _pdf_safe(text).strip()
+    if not cleaned:
+        return
+    pdf.set_font("Helvetica", "I", PDF_TABLE_FONT_SIZE)
+    pdf.set_text_color(70, 70, 70)
+    pdf.multi_cell(
+        0,
+        PDF_TABLE_LINE_HEIGHT_MM + 0.4,
+        PDF_NOTE_PREFIX + cleaned,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    pdf.set_text_color(20, 20, 20)
+    pdf.set_font("Helvetica", size=PDF_TABLE_FONT_SIZE)
+    pdf.set_x(pdf.l_margin)
+
+
 def _draw_wrapped_table(
     pdf: _DipReportPDF,
     headers: tuple[str, ...],
     rows: list[tuple[str, ...]],
     widths: tuple[float, ...],
+    notes: list[str] | None = None,
 ) -> None:
     def draw_header() -> None:
         pdf.set_font("Helvetica", "B", 8)
@@ -852,7 +903,8 @@ def _draw_wrapped_table(
     draw_header()
     pdf.set_font("Helvetica", size=PDF_TABLE_FONT_SIZE)
     pdf.set_text_color(20, 20, 20)
-    for row in rows:
+    note_rows = notes or []
+    for index, row in enumerate(rows):
         wrapped = [
             _wrap_cell_lines(pdf, value, width) for value, width in zip(row, widths, strict=True)
         ]
@@ -876,6 +928,10 @@ def _draw_wrapped_table(
                 text_y += PDF_TABLE_LINE_HEIGHT_MM
             x += width
         pdf.set_xy(pdf.l_margin, y0 + row_height)
+        if index < len(note_rows) and note_rows[index]:
+            if pdf.get_y() + 8 > PDF_PAGE_BOTTOM_MM:
+                pdf.add_page()
+            _draw_note_line(pdf, note_rows[index])
 
 
 def _fmt_seconds(value: int | None) -> str:
@@ -1100,6 +1156,7 @@ def render_oxygen_dip_pdf(
             else PDF_ZERO_SUMMARY_DIP_MESSAGE
         )
         pdf.multi_cell(0, 6, empty_message)
+        _draw_unmatched_notes(pdf, report, tz)
         return bytes(pdf.output())
 
     pdf.set_font("Helvetica", "B", 12)
@@ -1119,7 +1176,9 @@ def render_oxygen_dip_pdf(
     )
     widths = (20, 24, 12, 14, 12, 24, 12, 32, 36)
     dip_rows: list[tuple[str, ...]] = []
-    for dip in dips:
+    dip_notes: list[str] = []
+    matched_notes = report.get("dip_notes") or []
+    for index, dip in enumerate(dips):
         recovery = (
             format_clock(dip.recovery_at, tz)
             if dip.status == "recovered"
@@ -1139,7 +1198,13 @@ def render_oxygen_dip_pdf(
             _movement_context(dip),
             _sleep_context(dip),
         ))
-    _draw_wrapped_table(pdf, headers, dip_rows, widths)
+        note_text = ""
+        if index < len(matched_notes):
+            note_text = format_note_text(matched_notes[index])
+        dip_notes.append(note_text)
+    _draw_wrapped_table(pdf, headers, dip_rows, widths, notes=dip_notes)
+
+    _draw_unmatched_notes(pdf, report, tz)
 
     if any(dip.from_backfill for dip in dips):
         pdf.ln(1)
@@ -1172,6 +1237,8 @@ def render_oxygen_dip_pdf(
             new_x=XPos.LMARGIN,
             new_y=YPos.NEXT,
         )
+        if index - 1 < len(matched_notes) and matched_notes[index - 1]:
+            _draw_note_line(pdf, format_note_text(matched_notes[index - 1]))
         draw_dip_overlay_chart(
             pdf,
             readings,
