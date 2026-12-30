@@ -33,6 +33,7 @@ SHARE_GET_APIS = (
     "/api/reports/oxygen-dips.pdf?date=today",
     "/api/reports/oxygen-dips.pdf?min_duration_seconds=45",
     "/api/reports/oxygen-dips.pdf?date=today&min_duration_seconds=45&tz=Africa/Johannesburg",
+    "/api/report/weekly",
 )
 WRITE_PATHS = (
     ("POST", "/api/events"),

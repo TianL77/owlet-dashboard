@@ -8,7 +8,7 @@ writes O2 rather than the O₂ glyph.
 from __future__ import annotations
 
 import math
-from datetime import UTC, datetime, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 
 from fpdf import FPDF
@@ -23,10 +23,11 @@ from app.dip_notes import (
     relate_notes_to_windows,
 )
 from app.feed_units import (
+    FEED_SESSION_GAP_MINUTES,
     PDF_FEED_AMOUNT_HEADER,
+    PDF_FEED_SESSION_TOPUP_LABEL,
     PDF_LOGGED_FEEDS_TITLE,
     format_feed_event_amount,
-    format_feed_event_summary,
     format_thickener,
 )
 from app.feed_window import format_feed_window_label
@@ -69,6 +70,7 @@ from app.oxygen_dip_labels import (
     LABEL_DURATION,
     LABEL_FEED,
     LABEL_HEART_RATE_AT_LOWEST,
+    LABEL_LAST_FEED_FROM_END,
     LABEL_LONGEST,
     LABEL_LOWEST_O2,
     LABEL_MINUTES_MONITORED,
@@ -224,8 +226,8 @@ PDF_DISCLAIMER = (
     "and does not replace the official Owlet app or Base Station alarms."
 )
 PDF_GLANCE_FILL = (245, 242, 236)
-PDF_GLANCE_LABEL_WIDTH_MM = 52
-PDF_GLANCE_VALUE_WIDTH_MM = 134
+PDF_GLANCE_LABEL_WIDTH_MM = 74
+PDF_GLANCE_VALUE_WIDTH_MM = 112
 PDF_CREDIBLE_WIDTHS = (18, 58, 14, 28, 34, 34)
 PDF_LONG_DIP_WIDTHS = (18, 58, 14, 28, 20, 48)
 PDF_FEED_TABLE_WIDTHS = (42, 36, 22, 24, 62)
@@ -1513,6 +1515,64 @@ def _feed_moment(value: object) -> datetime | None:
     return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
 
 
+def _feed_method_label(event: dict[str, Any]) -> str:
+    method = str(event.get("method") or "").strip().lower()
+    amount = format_feed_event_amount(event)
+    if method == "nursing" and amount:
+        return "nursing + bottle top-up"
+    if method in {"nursing", "bottle", "solids"}:
+        return method
+    return method or "feed"
+
+
+def _feed_session_groups(
+    feeds: list[dict[str, Any]],
+) -> list[list[dict[str, Any]]]:
+    from app.feed_window import group_feed_sessions
+
+    return group_feed_sessions(feeds)
+
+
+def _logged_feed_table_rows(
+    feeds: list[dict[str, Any]],
+    tz: tzinfo,
+) -> list[tuple[str, str, str, str, str]]:
+    rows: list[tuple[str, str, str, str, str]] = []
+    for group in _feed_session_groups(feeds):
+        first = group[0]
+        last = group[-1]
+        if len(group) == 1:
+            window_label = format_feed_window_label(first, tz) or "-"
+        else:
+            start_label = format_feed_window_label(first, tz) or "-"
+            end_label = format_feed_window_label(last, tz) or "-"
+            window_label = f"{start_label}; {PDF_FEED_SESSION_TOPUP_LABEL} {end_label}"
+        methods = [_feed_method_label(event) for event in group]
+        if len(methods) == 1:
+            what = methods[0]
+        elif methods[0].startswith("nursing"):
+            what = methods[0] if "bottle top-up" in methods[0] else f"{methods[0]} + bottle top-up"
+        else:
+            what = f"{methods[0]} + {PDF_FEED_SESSION_TOPUP_LABEL}"
+        amounts = [format_feed_event_amount(event) or "-" for event in group]
+        thickeners = [format_thickener(event) or "-" for event in group]
+        notes = [
+            " ".join(str(event.get("note") or "").split()) or "-"
+            for event in group
+        ]
+        rows.append(
+            (
+                window_label,
+                what,
+                " + ".join(amounts),
+                " + ".join(dict.fromkeys(item for item in thickeners if item != "-"))
+                or "-",
+                "; ".join(note for note in notes if note != "-") or "-",
+            )
+        )
+    return rows
+
+
 def _draw_logged_feeds(pdf: _DipReportPDF, report: dict[str, Any], tz: tzinfo) -> None:
     feeds = []
     for event in report.get("care_events") or []:
@@ -1536,14 +1596,7 @@ def _draw_logged_feeds(pdf: _DipReportPDF, report: dict[str, Any], tz: tzinfo) -
         )
         pdf.ln(2)
         return
-    rows = []
-    for event in feeds:
-        window_label = format_feed_window_label(event, tz) or "-"
-        amount = format_feed_event_amount(event) or "-"
-        thickener = format_thickener(event) or "-"
-        summary = format_feed_event_summary({**event, "note": ""}) or str(event.get("method") or "feed")
-        note = " ".join(str(event.get("note") or "").split()) or "-"
-        rows.append((window_label, summary, amount, thickener, note))
+    rows = _logged_feed_table_rows(feeds, tz)
     headers = ("Feed", "What", PDF_FEED_AMOUNT_HEADER, "Thickener", "Note")
     _draw_wrapped_table(pdf, headers, rows, PDF_FEED_TABLE_WIDTHS)
     pdf.ln(3)
@@ -1834,6 +1887,15 @@ def _draw_key_findings_glance(
             pdf.set_font("Helvetica", size=PDF_FINDINGS_FONT_SIZE)
             pdf.set_text_color(70, 70, 70)
             pdf.multi_cell(0, 4, _pdf_safe(overflow), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.set_font("Helvetica", size=PDF_FINDINGS_FONT_SIZE)
+        pdf.set_text_color(70, 70, 70)
+        pdf.multi_cell(
+            0,
+            4,
+            LABEL_LAST_FEED_FROM_END,
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
     else:
         pdf.set_font("Helvetica", size=PDF_FINDINGS_FONT_SIZE)
         pdf.set_text_color(70, 70, 70)
@@ -1870,6 +1932,10 @@ def _draw_key_findings_glance(
         new_y=YPos.NEXT,
     )
     pdf.ln(1.5)
+    glossary_lines = 2
+    for entry in findings.get("glossary") or []:
+        glossary_lines += 2
+    _ensure_space(pdf, glossary_lines * 4.2 + 8)
     pdf.set_font("Helvetica", "B", 10)
     pdf.set_text_color(20, 20, 20)
     pdf.cell(0, 5.5, GLOSSARY_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -1972,6 +2038,17 @@ def _draw_executive_summary(
     source = str(summary.get("feed_anchor_source") or "")
     pdf.set_font("Helvetica", size=8)
     pdf.set_text_color(70, 70, 70)
+    if source != "logged":
+        pdf.multi_cell(
+            0,
+            4,
+            "No feeds were logged for this day, so the feed-cycle table is omitted. "
+            "Estimated 3-hour anchors are not used as a substitute.",
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
+        pdf.ln(2)
+        return
     pdf.multi_cell(
         0,
         4,
@@ -2274,8 +2351,26 @@ def render_oxygen_dip_pdf(
         f"O2 critical threshold: {report['o2_critical']}%",
         new_x=XPos.LMARGIN, new_y=YPos.NEXT,
     )
+    from app.oxygen_dip_metrics import format_lowest_o2_value, parse_metric_time
+
     lowest = report["lowest_oxygen"]
-    lowest_text = "-" if lowest is None else f"{lowest:.1f}%"
+    lowest_text = format_lowest_o2_value(
+        None if lowest is None else float(lowest),
+        parse_metric_time(report.get("lowest_oxygen_at")),
+        tz,
+        list(report.get("lowest_oxygen_reasons") or []),
+    )
+    if report.get("lowest_excluding_suspect_differs"):
+        lowest_text += (
+            "; Lowest O2 excluding suspect stretches "
+            + format_lowest_o2_value(
+                None
+                if report.get("lowest_oxygen_excluding_suspect") is None
+                else float(report["lowest_oxygen_excluding_suspect"]),
+                parse_metric_time(report.get("lowest_oxygen_at_excluding_suspect")),
+                tz,
+            )
+        )
     filtered_count = int(
         report["filtered_dip_count"]
         if report.get("filtered_dip_count") is not None
@@ -2284,16 +2379,21 @@ def render_oxygen_dip_pdf(
     if summary_report:
         counts = (
             f"Raw dips: {report['raw_dip_count']}    "
-            f"{PDF_SUMMARY_STRETCH_COUNT_LABEL.format(seconds=min_duration_seconds)}: {filtered_count}    "
-            f"Lowest O2: {lowest_text}"
+            f"{PDF_SUMMARY_STRETCH_COUNT_LABEL.format(seconds=min_duration_seconds)}: {filtered_count}"
         )
     else:
         counts = (
             f"Events: {report['event_count']}    "
-            f"Individual raw dips: {report['raw_dip_count']}    "
-            f"Lowest O2: {lowest_text}"
+            f"Individual raw dips: {report['raw_dip_count']}"
         )
     pdf.cell(0, 6, counts, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.multi_cell(
+        0,
+        6,
+        f"Lowest O2: {lowest_text}",
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
     if summary_report:
         pdf.set_font("Helvetica", size=9)
         pdf.set_text_color(70, 70, 70)

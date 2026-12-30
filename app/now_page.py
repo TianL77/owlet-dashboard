@@ -1973,7 +1973,8 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
          <p class="note"><a class="report-download" href="/api/reports/oxygen-dips.pdf">Download yesterday's O₂ dip PDF</a>
          · <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today">Download today's O₂ dip PDF</a>
          · <a class="report-download" href="/api/reports/oxygen-dips.pdf?min_duration_seconds=45">Summary PDF (≥45s) · yesterday</a>
-         · <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today&amp;min_duration_seconds=45">Summary PDF (≥45s) · today</a></p>`);
+         · <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today&amp;min_duration_seconds=45">Summary PDF (≥45s) · today</a>
+         · <a class="report-download" href="/api/report/weekly">Weekly PDF · this week</a></p>`);
       sheetRerender = dipsSheet;
       bindDipNoteSheet(dips);
     }
@@ -2595,6 +2596,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
           <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today">Download today's O₂ dip PDF →</a>
           <a class="report-download" href="/api/reports/oxygen-dips.pdf?min_duration_seconds=45">Summary PDF (≥45s) · yesterday →</a>
           <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today&amp;min_duration_seconds=45">Summary PDF (≥45s) · today →</a>
+          <a class="report-download" href="/api/report/weekly">Weekly PDF · this week →</a>
         </div>`;
       el('chipSleep').addEventListener('click', openSleepSheet);
       el('chipTemp').addEventListener('click', () => openMetricSheet('temp'));

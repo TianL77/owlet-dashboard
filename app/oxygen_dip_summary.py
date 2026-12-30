@@ -396,8 +396,10 @@ def build_sleep_state_breakdown(
     dips: list[RawOxygenDip],
     o2_warn: int,
     suspect_keys: set[str] | None = None,
+    suspect_windows: list[tuple[datetime, datetime]] | None = None,
 ) -> list[dict[str, Any]]:
     rows = {key: _empty_sleep_row(key) for key in SLEEP_STATE_DISPLAY_ORDER}
+    windows = list(suspect_windows or [])
     for reading, span in _live_monitored_samples(readings):
         state = None if reading.sleep_state is None else str(reading.sleep_state)
         if state not in rows:
@@ -407,21 +409,37 @@ def build_sleep_state_breakdown(
         row = rows[state]
         row["monitored_seconds"] += span
         oxygen = float(reading.oxygen_saturation)  # type: ignore[arg-type]
+        current_low = row["lowest_oxygen"]
+        row["lowest_oxygen"] = (
+            oxygen if current_low is None else min(float(current_low), oxygen)
+        )
         if oxygen < o2_warn:
             row["seconds_below_warn"] += span
 
     counted_dips = _credible_live_dips(dips, suspect_keys)
-    if suspect_keys:
-        for dip in live_second_level_dips(dips):
-            if _as_utc(dip.start_at).isoformat() not in suspect_keys:
+    if suspect_keys or windows:
+        from app.oxygen_dip_metrics import reading_in_windows, suspect_stretch_windows
+
+        if not windows:
+            windows = suspect_stretch_windows(dips, suspect_keys)
+        for state_row in rows.values():
+            state_row["seconds_below_warn"] = 0
+            state_row["lowest_oxygen"] = None
+        for reading, span in _live_monitored_samples(readings):
+            if reading_in_windows(reading, windows):
                 continue
-            for state, seconds in dip.sleep_state_seconds.items():
-                if state not in rows:
-                    rows[state] = _empty_sleep_row(state)
-                row = rows[state]
-                row["seconds_below_warn"] = max(
-                    0, int(row["seconds_below_warn"]) - int(seconds)
-                )
+            state = None if reading.sleep_state is None else str(reading.sleep_state)
+            if state not in rows:
+                if state is None:
+                    continue
+                rows[state] = _empty_sleep_row(state)
+            oxygen = float(reading.oxygen_saturation)  # type: ignore[arg-type]
+            current_low = rows[state]["lowest_oxygen"]
+            rows[state]["lowest_oxygen"] = (
+                oxygen if current_low is None else min(float(current_low), oxygen)
+            )
+            if oxygen < o2_warn:
+                rows[state]["seconds_below_warn"] += span
 
     for dip in counted_dips:
         present_states = [
@@ -436,10 +454,6 @@ def build_sleep_state_breakdown(
             row["stretch_count"] += 1
             row["longest_stretch_seconds"] = max(
                 int(row["longest_stretch_seconds"]), dip.duration_seconds
-            )
-            current_low = row["lowest_oxygen"]
-            row["lowest_oxygen"] = (
-                dip.lowest_oxygen if current_low is None else min(float(current_low), dip.lowest_oxygen)
             )
 
     ordered_keys = list(SLEEP_STATE_DISPLAY_ORDER) + [
@@ -537,6 +551,35 @@ def build_executive_summary(
     monitored_seconds = sum(span for _reading, span in _live_monitored_samples(readings))
     keys = set(suspect_keys or ())
     estimated_end_count = sum(1 for window in windows if window.end_estimated)
+    from app.oxygen_dip_metrics import reading_threshold_seconds, suspect_reading_windows
+
+    suspect_windows = suspect_reading_windows(
+        readings=readings,
+        dips=dips,
+        suspect_keys=keys,
+        care_events=care_events,
+    )
+    recorded_seconds = reading_threshold_seconds(
+        readings, o2_warn=o2_warn, o2_critical=o2_critical
+    )
+    excluding_seconds = reading_threshold_seconds(
+        readings,
+        o2_warn=o2_warn,
+        o2_critical=o2_critical,
+        exclude_windows=suspect_windows,
+    )
+    sleep_states = build_sleep_state_breakdown(
+        readings=readings,
+        dips=dips,
+        o2_warn=o2_warn,
+    )
+    sleep_states_excluding = build_sleep_state_breakdown(
+        readings=readings,
+        dips=dips,
+        o2_warn=o2_warn,
+        suspect_keys=keys,
+        suspect_windows=suspect_windows,
+    )
     return {
         "episode_summary": build_episode_summary(dips),
         "episode_summary_excluding_suspect": build_episode_summary(dips, suspect_keys=keys),
@@ -564,19 +607,18 @@ def build_executive_summary(
             o2_critical=o2_critical,
             suspect_keys=keys,
         ),
-        "sleep_states": build_sleep_state_breakdown(
-            readings=readings,
-            dips=dips,
-            o2_warn=o2_warn,
-        ),
-        "sleep_states_excluding_suspect": build_sleep_state_breakdown(
-            readings=readings,
-            dips=dips,
-            o2_warn=o2_warn,
-            suspect_keys=keys,
-        ),
+        "sleep_states": sleep_states,
+        "sleep_states_excluding_suspect": sleep_states_excluding,
         "monitored_seconds": monitored_seconds,
         "monitored_minutes": round(monitored_seconds / SECONDS_PER_MINUTE, 1),
+        "seconds_below_warn": int(recorded_seconds["seconds_below_warn"]),
+        "seconds_below_critical": int(recorded_seconds["seconds_below_critical"]),
+        "seconds_below_warn_excluding_suspect": int(
+            excluding_seconds["seconds_below_warn"]
+        ),
+        "seconds_below_critical_excluding_suspect": int(
+            excluding_seconds["seconds_below_critical"]
+        ),
         "live_poll_interval_seconds": LIVE_POLL_INTERVAL_SECONDS,
         "episode_recovery_gap_seconds": EPISODE_RECOVERY_GAP_SECONDS,
         "suspect_stretch_count": len(keys),

@@ -492,7 +492,7 @@ SHELL_JS = """<script>
     var apiPath = url.pathname;
     var shareBase = window.OWLET_SHARE_BASE || '';
     if (shareBase && apiPath.indexOf(shareBase + '/api/') === 0) apiPath = apiPath.slice(shareBase.length);
-    if (viewAccountId && ['/api/readings', '/api/rollups', '/api/events', '/api/widget', '/api/devices', '/api/oxygen-challenges', '/api/device-info', '/api/readings/window', '/api/oxygen-dips/window', '/api/reports/oxygen-dips.pdf', '/api/notifications', '/api/notifications/read'].indexOf(apiPath) >= 0) {
+    if (viewAccountId && ['/api/readings', '/api/rollups', '/api/events', '/api/widget', '/api/devices', '/api/oxygen-challenges', '/api/device-info', '/api/readings/window', '/api/oxygen-dips/window', '/api/reports/oxygen-dips.pdf', '/api/report/weekly', '/api/notifications', '/api/notifications/read'].indexOf(apiPath) >= 0) {
       url.searchParams.set('account', viewAccountId);
       if (apiPath === '/api/events' && options.method === 'POST') {
         var body = JSON.parse(options.body); body.account_id = Number(viewAccountId); options.body = JSON.stringify(body);

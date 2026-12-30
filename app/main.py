@@ -74,6 +74,8 @@ from app.owlet_client import OwletClient
 from app.owlet_errors import link_error
 from app.owlet_profiles import BABY_FIELDS, effective_preferences, fetch_profiles, save_profiles, sync_profiles
 from app.oxygen_dip_report import pdf_filename, render_oxygen_dip_pdf
+from app.oxygen_dip_weekly import resolve_weekly_range
+from app.oxygen_dip_weekly_report import render_weekly_oxygen_pdf, weekly_pdf_filename
 from app.oxygen_dips import (
     CARE_EVENT_FEED_KIND,
     DAY_CONTEXT_PADDING,
@@ -1642,6 +1644,117 @@ def create_app(
             device=device,
             tz_name=tz,
             min_duration_seconds=min_duration_seconds,
+        )
+
+    async def _weekly_pdf_response(
+        *,
+        ids: list[int],
+        prefs: dict,
+        start_value: str | None,
+        end_value: str | None,
+        device: str | None,
+        tz_name: str | None,
+    ) -> Response:
+        tz = resolve_report_timezone(tz_name, prefs)
+        extracted_at = datetime.now(tz)
+        try:
+            start_day, end_day = resolve_weekly_range(
+                start_value=start_value,
+                end_value=end_value,
+                today=extracted_at.date(),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        range_start, _unused = local_day_bounds(start_day, tz)
+        _unused_start, range_end = local_day_bounds(end_day, tz)
+        if end_day == extracted_at.date():
+            range_end = extracted_at.astimezone(range_end.tzinfo)
+        o2_warn, o2_critical = resolve_o2_thresholds(prefs)
+        rows = await store.get_analysis_readings(
+            hours=None,
+            limit=200_000,
+            device_serial=device,
+            account_ids=ids,
+            start=range_start - DAY_CONTEXT_PADDING,
+            end=range_end + DAY_CONTEXT_PADDING,
+        )
+        care_events = await store.get_care_events(
+            hours=None,
+            limit=4000,
+            account_ids=ids,
+            start=range_start - timedelta(minutes=FEED_CYCLE_WINDOW_MINUTES),
+            end=range_end + timedelta(seconds=NOTE_MATCH_TOLERANCE_SECONDS),
+        )
+        from app.oxygen_dip_weekly import build_weekly_report
+
+        report = build_weekly_report(
+            readings=rows,
+            care_events=care_events,
+            start_day=start_day,
+            end_day=end_day,
+            tz=tz,
+            o2_warn=o2_warn,
+            o2_critical=o2_critical,
+            movement_source=movement_source_from_prefs(prefs),
+            extracted_at=extracted_at,
+        )
+        baby_name = prefs.get("baby_name") if isinstance(prefs.get("baby_name"), str) else None
+        pdf_bytes = render_weekly_oxygen_pdf(
+            report,
+            tz=tz,
+            baby_name=baby_name.strip() if baby_name else None,
+            extracted_at=extracted_at,
+        )
+        filename = weekly_pdf_filename(start_day.isoformat(), end_day.isoformat())
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.get("/api/report/weekly")
+    async def weekly_oxygen_pdf(
+        start: str | None = Query(default=None),
+        end: str | None = Query(default=None),
+        device: str | None = Query(default=None),
+        account: int | None = Query(default=None, ge=1),
+        tz: str | None = Query(default=None),
+        user: dict = Depends(require_user),
+    ) -> Response:
+        """PDF of a Monday-start week, or an explicit start/end date range."""
+        ids = await _scope(user, account)
+        prefs = await _prefs_for(user, ids)
+        return await _weekly_pdf_response(
+            ids=ids,
+            prefs=prefs,
+            start_value=start,
+            end_value=end,
+            device=device,
+            tz_name=tz,
+        )
+
+    @app.get("/share/{token}/api/report/weekly")
+    async def shared_weekly_oxygen_pdf(
+        token: str = Path(min_length=SHARE_TOKEN_MIN_LENGTH),
+        start: str | None = Query(default=None),
+        end: str | None = Query(default=None),
+        device: str | None = Query(default=None),
+        account: int | None = Query(default=None, ge=1),
+        tz: str | None = Query(default=None),
+    ) -> Response:
+        _require_share_token(token, settings)
+        ids = await _share_scope(account)
+        prefs = await _prefs_for_ids(ids)
+        return await _weekly_pdf_response(
+            ids=ids,
+            prefs=prefs,
+            start_value=start,
+            end_value=end,
+            device=device,
+            tz_name=tz,
         )
 
     @app.post("/api/notifications/read")

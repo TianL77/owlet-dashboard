@@ -127,6 +127,7 @@ NIGHT_BODY = """<div class="stars" aria-hidden="true"></div>
       <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today">Download today's O₂ dip PDF →</a>
       <a class="report-download" href="/api/reports/oxygen-dips.pdf?min_duration_seconds=45">Summary PDF (≥45s) · yesterday →</a>
       <a class="report-download" href="/api/reports/oxygen-dips.pdf?date=today&amp;min_duration_seconds=45">Summary PDF (≥45s) · today →</a>
+      <a class="report-download" href="/api/report/weekly">Weekly PDF · this week →</a>
     </div>
     <div id="content"></div>"""
 
