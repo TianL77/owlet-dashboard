@@ -228,9 +228,13 @@ NOW_HEAD = """  <style>
     .sheet header button:hover { color: var(--ink); }
     .sheet .row { display: flex; justify-content: space-between; gap: 12px;
       padding: 9px 0; border-bottom: 1px solid var(--surface-line); font-size: 13.5px; }
+    .sheet .row.feed-history-row { align-items: flex-start; }
+    .sheet .row.feed-history-row > span:first-child { flex: none; white-space: nowrap; }
+    .sheet .row.feed-history-row .mut { flex: 1; }
     .sheet .row:last-child { border-bottom: 0; }
     .sheet .row b { font-variant-numeric: tabular-nums; }
-    .sheet .row .mut { color: var(--dim); }
+    .sheet .row .mut { color: var(--dim); min-width: 0; overflow-wrap: anywhere;
+      white-space: pre-wrap; }
     .sheet .row a { color: var(--accent); text-decoration: none; font-weight: 600; }
     .sheet .note { font-size: 12.5px; color: var(--dim); line-height: 1.5; margin: 10px 0 0; }
     .sheet .ev-del { all: unset; cursor: pointer; color: var(--faint); padding: 0 4px; }
@@ -251,6 +255,11 @@ NOW_HEAD = """  <style>
     .feed-note { width: 100%; box-sizing: border-box; padding: 10px 12px;
       border: 1px solid var(--surface-line); border-radius: var(--radius-control);
       background: var(--surface); color: var(--ink); font-size: 13.5px; margin-bottom: 2px; }
+    textarea.feed-note { resize: none; overflow-y: auto; line-height: 1.4;
+      min-height: 72px; font: inherit; white-space: pre-wrap; }
+    .feed-note-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
+    .feed-note-chips button { all: unset; cursor: pointer; font-size: 12px; font-weight: 600;
+      padding: 6px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
     .feed-ml-row { display: flex; align-items: center; gap: 8px; margin: 8px 0 4px; }
     .feed-ml-row input[type="number"] { width: 6.2em; padding: 9px 10px;
       border: 1px solid var(--surface-line); border-radius: var(--radius-control);
@@ -1305,6 +1314,9 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
     let feedThickenerOn = localStorage.getItem('owletFeedThickener') === '1';
     let feedThickenerMl = Number(localStorage.getItem('owletFeedThickenerMl')) || (FEED_UNITS.thickenerDefaultMl || 5);
     let feedThickenerName = localStorage.getItem('owletFeedThickenerName') || 'Nutilis';
+    let feedCareNoteDraft = '';
+    let feedSolidsNoteDraft = '';
+    let skipFeedNoteCapture = false;
 
     function feedWhatText(f) {
       if (window.owletFormatFeedEvent) {
@@ -1327,7 +1339,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       return feeds.map(f => {
         const day = new Date(f.x).toDateString() === new Date().toDateString()
           ? '' : new Date(f.x).toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ';
-        return `<div class="row">
+        return `<div class="row feed-history-row">
           <span>${day}${fmtClock(new Date(f.x))}</span>
           <span class="mut">${feedWhatText(f)}</span>
           <b></b>
@@ -1370,7 +1382,16 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         <div class="feed-strip-axis"><span>12 AM</span><span>6 AM</span><span>12 PM</span><span>6 PM</span><span>12 AM</span></div>`;
     }
 
+    function captureFeedNoteDrafts() {
+      if (skipFeedNoteCapture) {
+        skipFeedNoteCapture = false;
+        return;
+      }
+      if (el('feedCareNote')) feedCareNoteDraft = el('feedCareNote').value || '';
+      if (el('feedNote')) feedSolidsNoteDraft = el('feedNote').value || '';
+    }
     function feedSheet() {
+      captureFeedNoteDrafts();
       sheetRerender = feedSheet;
       const today = feedsSince(todayWindow().start.getTime());
       const totals = feedTotalsText(today);
@@ -1394,6 +1415,27 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         .map(ml => `<button type="button" data-topup-ml="${ml}">${ml} ml</button>`).join('');
       const thickenerQuick = (FEED_UNITS.thickenerQuickNames || ['Nutilis', 'thickener'])
         .map(name => `<button type="button" data-thickener-name="${name}">${name}</button>`).join('');
+      const feedNoteQuick = (FEED_UNITS.noteQuickPhrases || ['Spit up', 'Extra top-up', 'Restless after feed', 'Reflux'])
+        .map(phrase => `<button type="button" data-feed-note-chip="${esc(phrase)}">${esc(phrase)}</button>`).join('');
+      const noteMaxChars = FEED_UNITS.noteMaxChars || 4000;
+      const noteMinHeight = FEED_UNITS.noteTextareaMinHeightPx || 72;
+      const noteMaxHeight = FEED_UNITS.noteTextareaMaxHeightPx || 220;
+      const growFeedNote = field => {
+        if (!field) return;
+        field.style.height = 'auto';
+        const next = Math.min(Math.max(field.scrollHeight, noteMinHeight), noteMaxHeight);
+        field.style.height = next + 'px';
+      };
+      const appendFeedPhrase = (field, phrase) => {
+        if (!field || !phrase) return;
+        const current = field.value || '';
+        const spacer = current && !/\\s$/.test(current) ? ' ' : '';
+        const next = current + spacer + phrase;
+        if (next.length > noteMaxChars) return;
+        field.value = next;
+        growFeedNote(field);
+        field.dispatchEvent(new Event('input'));
+      };
       const thickenerBlock = `
         <label class="feed-check"><input type="checkbox" id="feedThickenerOn" ${feedThickenerOn ? 'checked' : ''} /> Thickener</label>
         ${feedThickenerOn ? `<div class="feed-ml-row">
@@ -1433,7 +1475,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
           </div>`;
       } else {
         amountBlock = `<h3 class="section-title" style="margin:14px 0 8px">What</h3>
-          <input type="text" id="feedNote" class="feed-note" placeholder="oatmeal, pears… (optional)" maxlength="60" />`;
+          <textarea id="feedNote" class="feed-note" rows="3" placeholder="oatmeal, pears… (optional)">${esc(feedSolidsNoteDraft)}</textarea>`;
       }
       const now = new Date();
       const localStamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}T${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
@@ -1443,7 +1485,8 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         <div class="flow-presets" id="feedTypes">${typeSeg}</div>
         ${amountBlock}
         <h3 class="section-title" style="margin:14px 0 8px">Note</h3>
-        <input type="text" id="feedCareNote" class="feed-note" placeholder="spit-up, extra top-up… (optional)" maxlength="60" />
+        <div class="feed-note-chips" id="feedNoteChips">${feedNoteQuick}</div>
+        <textarea id="feedCareNote" class="feed-note" rows="3" placeholder="spit-up, extra top-up… (optional)">${esc(feedCareNoteDraft)}</textarea>
         <div class="feed-logrow">
           <label>at <input type="datetime-local" id="feedTime" value="${localStamp}" /></label>
           <button class="o2-action" id="feedLog" type="button">Log feed</button>
@@ -1534,6 +1577,20 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         localStorage.setItem('owletFeedThickenerName', name);
         if (el('feedThickenerName')) el('feedThickenerName').value = name;
       });
+      ['feedCareNote', 'feedNote'].forEach(id => {
+        const field = el(id);
+        if (!field) return;
+        growFeedNote(field);
+        field.addEventListener('input', () => {
+          if (id === 'feedCareNote') feedCareNoteDraft = field.value || '';
+          else feedSolidsNoteDraft = field.value || '';
+          growFeedNote(field);
+        });
+      });
+      if (el('feedNoteChips')) el('feedNoteChips').addEventListener('click', event => {
+        const phrase = event.target.dataset && event.target.dataset.feedNoteChip;
+        if (phrase) appendFeedPhrase(el('feedCareNote'), phrase);
+      });
       el('feedLog').addEventListener('click', async () => {
         el('feedLog').disabled = true;
         const timeText = el('feedTime').value || localStamp;
@@ -1547,6 +1604,11 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         const careNote = (el('feedCareNote') && el('feedCareNote').value.trim()) || '';
         const solidsNote = (el('feedNote') && el('feedNote').value.trim()) || '';
         payload.note = [solidsNote, careNote].filter(Boolean).join(' · ');
+        if (payload.note.length > noteMaxChars) {
+          el('feedLog').disabled = false;
+          alert('That feed note is too long. Shorten it and try again.');
+          return;
+        }
         if (feedType === 'bottle') {
           const amount = window.owletClampFeedMl ? window.owletClampFeedMl(el('feedMlInput') ? el('feedMlInput').value : feedMl) : feedMl;
           if (amount == null) {
@@ -1587,6 +1649,9 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
             body: JSON.stringify(payload),
           });
           if (!response.ok) throw new Error(String(response.status));
+          feedCareNoteDraft = '';
+          feedSolidsNoteDraft = '';
+          skipFeedNoteCapture = true;
           await loadEvents();
           feedSheet();     // sheet reflects the new feed immediately
           refresh();       // chips/prep card catch up in the background

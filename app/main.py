@@ -47,8 +47,14 @@ from app.dip_notes import (
     NOTE_MATCH_TOLERANCE_SECONDS,
     NOTE_MAX_CHARS,
     attach_notes_to_dip_dicts,
+    parse_dip_note_text,
 )
-from app.feed_units import parse_feed_amount_ml, parse_thickener_ml, parse_thickener_name
+from app.feed_units import (
+    parse_feed_amount_ml,
+    parse_feed_note,
+    parse_thickener_ml,
+    parse_thickener_name,
+)
 from app.mini_page import mini_page
 from app.night_page import render_night_page
 from app.now_page import render_now_page
@@ -57,6 +63,7 @@ from app.owlet_errors import link_error
 from app.owlet_profiles import BABY_FIELDS, effective_preferences, fetch_profiles, save_profiles, sync_profiles
 from app.oxygen_dip_report import pdf_filename, render_oxygen_dip_pdf
 from app.oxygen_dips import (
+    CARE_EVENT_FEED_KIND,
     DAY_CONTEXT_PADDING,
     EXTRACTION_END_SLACK,
     FEED_CYCLE_WINDOW_MINUTES,
@@ -203,6 +210,18 @@ def _csv_lines(rows: list[list[object]]) -> str:
     buffer = io.StringIO()
     csv.writer(buffer, lineterminator="\n").writerows(rows)
     return buffer.getvalue()
+
+
+def _care_event_note_from_payload(kind: str, value: object) -> str:
+    """Keep the stored note intact. Over-limit notes are rejected, never clipped."""
+    if kind == CARE_EVENT_FEED_KIND:
+        return parse_feed_note(value)
+    if kind == CARE_EVENT_DIP_NOTE_KIND:
+        return parse_dip_note_text(value)
+    text = "" if value is None else str(value)
+    if len(text) > NOTE_MAX_CHARS:
+        raise ValueError(f"note is too long (max {NOTE_MAX_CHARS} characters)")
+    return text
 
 
 def create_app(
@@ -1690,7 +1709,10 @@ def create_app(
         if not kind or len(kind) > 60:
             raise HTTPException(status_code=400, detail="kind is required (max 60 chars)")
         at = payload.get("at")
-        note = str(payload.get("note") or "")[:NOTE_MAX_CHARS]
+        try:
+            note = _care_event_note_from_payload(kind, payload.get("note"))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         method = str(payload.get("method") or "").strip()
         if method not in ("", "bottle", "nursing", "solids"):
             method = ""
@@ -1748,7 +1770,14 @@ def create_app(
         at = payload.get("at")
         dip_start_at = payload.get("dip_start_at")
         dip_end_at = payload.get("dip_end_at")
-        next_note = None if note is None else str(note)[:NOTE_MAX_CHARS]
+        try:
+            next_note = (
+                None
+                if note is None
+                else _care_event_note_from_payload(str(existing.get("kind") or ""), note)
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         if existing.get("kind") == CARE_EVENT_DIP_NOTE_KIND and next_note is not None and not next_note.strip():
             raise HTTPException(status_code=400, detail="note is required")
         try:

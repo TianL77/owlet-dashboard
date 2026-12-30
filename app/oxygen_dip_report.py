@@ -28,6 +28,9 @@ from app.feed_units import (
 )
 from app.models import OwletReading
 from app.oxygen_dip_findings import (
+    CREDIBLE_EVENTS_TITLE,
+    FINDINGS_DETAIL_TITLE,
+    GLANCE_TITLE,
     GLOSSARY_TITLE,
     KEY_FINDINGS_TITLE,
     build_key_findings,
@@ -103,6 +106,13 @@ PDF_DISCLAIMER = (
     "Retrospective trend viewing only. This report is not a medical monitor "
     "and does not replace the official Owlet app or Base Station alarms."
 )
+PDF_GLANCE_FILL = (245, 242, 236)
+PDF_GLANCE_LABEL_WIDTH_MM = 52
+PDF_GLANCE_VALUE_WIDTH_MM = 134
+PDF_CREDIBLE_WIDTHS = (24, 16, 18, 52, 76)
+PDF_FEED_TABLE_WIDTHS = (22, 38, 18, 24, 28, 56)
+PDF_FINDINGS_FONT_SIZE = 8
+PDF_FINDINGS_LINE_MM = 3.8
 PDF_BACKFILL_NOTICE = (
     "Imported Owlet history is present for this day. Those rows are 10-minute "
     "averages stored as one reading per minute, so per-second dip timing is "
@@ -826,7 +836,7 @@ def _dip_summary_line(dip: RawOxygenDip, tz: tzinfo, o2_warn: int) -> str:
 
 def _wrap_cell_lines(pdf: _DipReportPDF, text: str, width: float) -> list[str]:
     usable = max(4.0, width - 2 * PDF_TABLE_CELL_PAD_MM)
-    words = str(text).split()
+    words = str(text).replace("\n", " ").split()
     if not words:
         return [""]
     lines: list[str] = []
@@ -896,8 +906,6 @@ def _draw_logged_feeds(pdf: _DipReportPDF, report: dict[str, Any], tz: tzinfo) -
         )
         pdf.ln(2)
         return
-    headers = ("Time", "Feed", "Duration", PDF_FEED_AMOUNT_HEADER, "Thickener")
-    widths = (28, 62, 24, 32, 40)
     rows = []
     for event in feeds:
         stamp = _feed_moment(event.get("at"))
@@ -912,8 +920,10 @@ def _draw_logged_feeds(pdf: _DipReportPDF, report: dict[str, Any], tz: tzinfo) -
         amount = format_feed_event_amount(event) or "-"
         thickener = format_thickener(event) or "-"
         summary = format_feed_event_summary({**event, "note": ""}) or str(event.get("method") or "feed")
-        rows.append((clock, summary, duration_text or "-", amount, thickener))
-    _draw_wrapped_table(pdf, headers, rows, widths)
+        note = " ".join(str(event.get("note") or "").split()) or "-"
+        rows.append((clock, summary, duration_text or "-", amount, thickener, note))
+    headers = ("Time", "Feed", "Duration", PDF_FEED_AMOUNT_HEADER, "Thickener", "Note")
+    _draw_wrapped_table(pdf, headers, rows, PDF_FEED_TABLE_WIDTHS)
     pdf.ln(3)
 
 
@@ -1044,15 +1054,14 @@ def _fmt_optional_o2(value: float | None) -> str:
     return f"{float(value):.1f}%"
 
 
-def _draw_key_findings_and_glossary(
-    pdf: _DipReportPDF,
+def _resolved_findings(
     report: dict[str, Any],
     tz: tzinfo,
     *,
     partial_day: bool,
     day_start: datetime | None,
     day_end: datetime | None,
-) -> None:
+) -> dict[str, Any]:
     findings = report.get("key_findings") or build_key_findings(
         report=report,
         tz=tz,
@@ -1068,12 +1077,151 @@ def _draw_key_findings_and_glossary(
             day_start=day_start,
             day_end=day_end,
         )
+    return findings
+
+
+def _draw_glance_metrics(pdf: _DipReportPDF, metrics: list[dict[str, Any]]) -> None:
+    if not metrics:
+        return
+    pdf.set_font("Helvetica", size=PDF_FINDINGS_FONT_SIZE)
+    for index, row in enumerate(metrics):
+        label = _pdf_safe(str(row.get("label") or ""))
+        value = _pdf_safe(str(row.get("value") or ""))
+        label_lines = _wrap_cell_lines(pdf, label, PDF_GLANCE_LABEL_WIDTH_MM)
+        pdf.set_font("Helvetica", "B", PDF_FINDINGS_FONT_SIZE)
+        value_lines = _wrap_cell_lines(pdf, value, PDF_GLANCE_VALUE_WIDTH_MM)
+        line_count = max(len(label_lines), len(value_lines), 1)
+        row_height = max(5.2, line_count * PDF_FINDINGS_LINE_MM + 1.4)
+        _ensure_space(pdf, row_height)
+        y0 = pdf.get_y()
+        fill = PDF_GLANCE_FILL if index % 2 == 0 else (255, 255, 255)
+        pdf.set_fill_color(*fill)
+        pdf.rect(
+            pdf.l_margin,
+            y0,
+            PDF_GLANCE_LABEL_WIDTH_MM + PDF_GLANCE_VALUE_WIDTH_MM,
+            row_height,
+            style="F",
+        )
+        pdf.set_text_color(70, 70, 70)
+        pdf.set_font("Helvetica", size=PDF_FINDINGS_FONT_SIZE)
+        text_y = y0 + 1.1
+        for line in label_lines:
+            pdf.text(pdf.l_margin + 1.2, text_y + 2.3, line)
+            text_y += PDF_FINDINGS_LINE_MM
+        pdf.set_text_color(20, 20, 20)
+        pdf.set_font("Helvetica", "B", PDF_FINDINGS_FONT_SIZE)
+        text_y = y0 + 1.1
+        value_x = pdf.l_margin + PDF_GLANCE_LABEL_WIDTH_MM
+        for line in value_lines:
+            pdf.text(value_x + 1.2, text_y + 2.3, line)
+            text_y += PDF_FINDINGS_LINE_MM
+        pdf.set_xy(pdf.l_margin, y0 + row_height)
+    pdf.ln(1.5)
+
+
+def _draw_key_findings_glance(
+    pdf: _DipReportPDF,
+    findings: dict[str, Any],
+) -> None:
     pdf.set_font("Helvetica", "B", 12)
     pdf.set_text_color(20, 20, 20)
     pdf.cell(0, 7, KEY_FINDINGS_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font("Helvetica", "B", 9)
+    pdf.cell(0, 5, GLANCE_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    glance = findings.get("glance") or {}
+    _draw_glance_metrics(pdf, list(glance.get("metrics") or []))
+
+    credible_events = list(findings.get("credible_events") or [])
+    pdf.set_font("Helvetica", "B", 9)
+    pdf.set_text_color(20, 20, 20)
+    pdf.cell(0, 5, CREDIBLE_EVENTS_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    if credible_events:
+        headers = ("Time", "Dur", "Low O2", "Sleep state", "Note")
+        rows = [
+            (
+                str(event.get("time") or ""),
+                str(event.get("duration") or ""),
+                str(event.get("lowest_o2") or ""),
+                str(event.get("sleep_state") or ""),
+                str(event.get("note") or "-") or "-",
+            )
+            for event in credible_events
+        ]
+        _draw_wrapped_table(pdf, headers, rows, PDF_CREDIBLE_WIDTHS)
+        overflow = str(findings.get("credible_overflow") or "").strip()
+        if overflow:
+            pdf.set_font("Helvetica", size=PDF_FINDINGS_FONT_SIZE)
+            pdf.set_text_color(70, 70, 70)
+            pdf.multi_cell(0, 4, _pdf_safe(overflow), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    else:
+        pdf.set_font("Helvetica", size=PDF_FINDINGS_FONT_SIZE)
+        pdf.set_text_color(70, 70, 70)
+        pdf.multi_cell(
+            0,
+            4,
+            "No unflagged listed dips.",
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
+    pdf.ln(1)
+    suspect_line = _pdf_safe(str(findings.get("suspect_line") or "Suspect: 0"))
+    pdf.set_font("Helvetica", "B", 8)
+    pdf.set_text_color(140, 70, 10)
+    pdf.multi_cell(0, 4, suspect_line, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_text_color(40, 40, 40)
+    pdf.set_font("Helvetica", size=PDF_FINDINGS_FONT_SIZE)
+    for caveat in findings.get("caveats") or []:
+        pdf.multi_cell(
+            0,
+            3.8,
+            _pdf_safe(f"- {caveat}"),
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
+    pdf.ln(0.6)
+    pdf.set_font("Helvetica", "I", 8)
+    pdf.set_text_color(70, 70, 70)
+    pdf.multi_cell(
+        0,
+        3.8,
+        _pdf_safe(str(findings.get("disclaimer") or "")),
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    pdf.ln(1.5)
+    pdf.set_font("Helvetica", "B", 10)
+    pdf.set_text_color(20, 20, 20)
+    pdf.cell(0, 5.5, GLOSSARY_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font("Helvetica", size=8)
+    pdf.set_text_color(40, 40, 40)
+    glossary_bits = []
+    for entry in findings.get("glossary") or []:
+        term = str(entry.get("term") or "").strip()
+        meaning = str(entry.get("meaning") or "").strip()
+        if term:
+            glossary_bits.append(f"{term}: {meaning}" if meaning else term)
+    pdf.multi_cell(
+        0,
+        3.8,
+        _pdf_safe("  |  ".join(glossary_bits)),
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    pdf.ln(2)
+
+
+def _draw_findings_detail(pdf: _DipReportPDF, findings: dict[str, Any]) -> None:
+    sentences = list(findings.get("sentences") or [])
+    if not sentences:
+        return
+    _ensure_space(pdf, 18)
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.set_text_color(20, 20, 20)
+    pdf.cell(0, 7, FINDINGS_DETAIL_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     pdf.set_font("Helvetica", size=9)
     pdf.set_text_color(40, 40, 40)
-    for sentence in findings.get("sentences") or []:
+    for sentence in sentences:
         pdf.multi_cell(
             0,
             4.2,
@@ -1082,22 +1230,6 @@ def _draw_key_findings_and_glossary(
             new_y=YPos.NEXT,
         )
         pdf.ln(0.3)
-    pdf.ln(1)
-    pdf.set_font("Helvetica", "B", 12)
-    pdf.set_text_color(20, 20, 20)
-    pdf.cell(0, 7, GLOSSARY_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-    for entry in findings.get("glossary") or []:
-        pdf.set_font("Helvetica", "B", 8)
-        pdf.set_text_color(20, 20, 20)
-        term = _pdf_safe(str(entry.get("term") or ""))
-        meaning = _pdf_safe(str(entry.get("meaning") or ""))
-        pdf.multi_cell(
-            0,
-            4.0,
-            f"{term}: {meaning}",
-            new_x=XPos.LMARGIN,
-            new_y=YPos.NEXT,
-        )
     pdf.ln(2)
 
 
@@ -1378,14 +1510,14 @@ def render_oxygen_dip_pdf(
         pdf.set_text_color(140, 70, 10)
         pdf.multi_cell(0, 4.5, PDF_BACKFILL_NOTICE)
     pdf.ln(3)
-    _draw_key_findings_and_glossary(
-        pdf,
+    findings = _resolved_findings(
         report,
         tz,
         partial_day=partial_day,
         day_start=window_start,
         day_end=window_end,
     )
+    _draw_key_findings_glance(pdf, findings)
     _draw_executive_summary(
         pdf,
         report,
@@ -1394,6 +1526,7 @@ def render_oxygen_dip_pdf(
         window_start=window_start,
         window_end=window_end,
     )
+    _draw_findings_detail(pdf, findings)
     _draw_logged_feeds(pdf, report, tz)
 
     dips: list[RawOxygenDip] = report["dips"]

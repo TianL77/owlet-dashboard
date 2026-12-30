@@ -32,6 +32,17 @@ FEED_THICKENER_MAX_ML = 30
 FEED_THICKENER_DEFAULT_ML = 5
 FEED_THICKENER_NAME_MAX_CHARS = 40
 FEED_THICKENER_QUICK_NAMES = ("Nutilis", "thickener")
+# Generous safety cap for free-text feed notes. Over-limit notes are rejected,
+# never silently truncated. SQLite TEXT already stores unbounded strings.
+FEED_NOTE_MAX_CHARS = 4000
+FEED_NOTE_TEXTAREA_MIN_HEIGHT_PX = 72
+FEED_NOTE_TEXTAREA_MAX_HEIGHT_PX = 220
+FEED_NOTE_QUICK_PHRASES = (
+    "Spit up",
+    "Extra top-up",
+    "Restless after feed",
+    "Reflux",
+)
 CARE_EVENT_THICKENER_ML_COLUMN = "thickener_ml"
 CARE_EVENT_THICKENER_NAME_COLUMN = "thickener_name"
 # API still accepts the historical upper bound so older clients keep working.
@@ -147,6 +158,16 @@ def parse_thickener_name(value: object) -> str:
     return str(value or "").strip()[:FEED_THICKENER_NAME_MAX_CHARS]
 
 
+def parse_feed_note(value: object) -> str:
+    """Return a feed note, or raise ValueError when it exceeds the safety cap."""
+    text = "" if value is None else str(value)
+    if len(text) > FEED_NOTE_MAX_CHARS:
+        raise ValueError(
+            f"note is too long (max {FEED_NOTE_MAX_CHARS} characters)"
+        )
+    return text
+
+
 def format_thickener(event: dict[str, Any] | None) -> str:
     if not event:
         return ""
@@ -215,6 +236,10 @@ def feed_units_js_payload() -> dict[str, Any]:
         "thickenerMaxMl": FEED_THICKENER_MAX_ML,
         "thickenerDefaultMl": FEED_THICKENER_DEFAULT_ML,
         "thickenerQuickNames": list(FEED_THICKENER_QUICK_NAMES),
+        "noteMaxChars": FEED_NOTE_MAX_CHARS,
+        "noteQuickPhrases": list(FEED_NOTE_QUICK_PHRASES),
+        "noteTextareaMinHeightPx": FEED_NOTE_TEXTAREA_MIN_HEIGHT_PX,
+        "noteTextareaMaxHeightPx": FEED_NOTE_TEXTAREA_MAX_HEIGHT_PX,
         "apiMaxMl": FEED_VOLUME_API_MAX_ML,
         "dotReferenceMl": FEED_VOLUME_DOT_REFERENCE_ML,
         "dotFallbackMl": FEED_VOLUME_DOT_FALLBACK_ML,

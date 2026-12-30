@@ -1864,8 +1864,9 @@ SHELL_JS = """<script>
     if (field) field.focus();
   }
   async function saveDipNote(form) {
-    var text = (form.querySelector('textarea').value || '').trim().slice(0, NOTE_MAX_CHARS);
+    var text = (form.querySelector('textarea').value || '').trim();
     if (!text) return;
+    if (text.length > NOTE_MAX_CHARS) return;
     var id = form.getAttribute('data-note-id');
     var payload = {
       kind: DIP_NOTE_KIND,

@@ -178,10 +178,18 @@ def attach_notes_to_dip_dicts(
     return annotated, notes_payload(unmatched)
 
 
-def format_note_text(notes: list[dict[str, Any]], *, limit: int = PDF_NOTE_MAX_CHARS) -> str:
+def parse_dip_note_text(value: object) -> str:
+    """Return a dip-note body, or raise ValueError when it exceeds the cap."""
+    text = "" if value is None else str(value)
+    if len(text) > NOTE_MAX_CHARS:
+        raise ValueError(f"note is too long (max {NOTE_MAX_CHARS} characters)")
+    return text
+
+
+def format_note_text(notes: list[dict[str, Any]], *, limit: int | None = None) -> str:
     parts = [str(note.get("note") or "").strip() for note in notes]
     text = " · ".join(part for part in parts if part)
-    if len(text) <= limit:
+    if limit is None or len(text) <= limit:
         return text
     clipped = text[: max(0, limit - 1)].rstrip()
     return clipped + "…"
