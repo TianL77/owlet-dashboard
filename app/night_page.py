@@ -52,6 +52,7 @@ NIGHT_HEAD = """<style>
     .events { display: grid; gap: 10px; margin-bottom: 34px; }
     .event { display: flex; align-items: baseline; gap: 14px; padding: 14px 18px;
       font-size: 14px; flex-wrap: wrap; }
+    .event span { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
     .event .dip-note-list, .event .dip-note-actions, .event .dip-note-form,
     .event .night-note { flex: 1 0 100%; }
     .event time { color: var(--dim); font-variant-numeric: tabular-nums; flex: 0 0 76px; }

@@ -1,7 +1,7 @@
 """Plain-language key findings and sleep-state glossary for O2 dip PDFs.
 
-Sentences are generated from the day's readings, dips, suspect flags, feeds,
-and notes. Nothing here is hard-coded to a particular date. Wording stays
+The PDF page-1 block is a compact at-a-glance summary. Full sentences stay in
+``sentences`` for the Findings detail section further down. Wording stays
 cautious and never gives medical advice.
 """
 
@@ -11,6 +11,11 @@ from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
 from app.oxygen_dip_flags import (
+    SUSPECT_REASON_FLAT_MOTION,
+    SUSPECT_REASON_FROZEN,
+    SUSPECT_REASON_HANDLING,
+    SUSPECT_REASON_HR_JUMP,
+    SUSPECT_REASON_POST_GAP,
     DipSuspectAssessment,
     assessment_for_dip,
     dip_is_suspect,
@@ -32,39 +37,73 @@ from app.oxygen_dips import (
 from app.quality import is_offline_reading
 
 KEY_FINDINGS_TITLE = "Key findings"
+GLANCE_TITLE = "At a glance"
+CREDIBLE_EVENTS_TITLE = "Credible events"
+FINDINGS_DETAIL_TITLE = "Findings detail"
 GLOSSARY_TITLE = "Sleep-state glossary"
 FINDINGS_MAX_CREDIBLE_EVENTS = 3
+FINDINGS_GLANCE_MAX_CREDIBLE_EVENTS = 8
 FINDINGS_FEW_FEEDS_COUNT = 3
 FINDINGS_PARTIAL_FEED_COVERAGE_FRACTION = 0.50
 FINDINGS_CLUSTER_RATIO = 1.25
 SLEEP_STATE_DEEP_CODE = "15"
+FINDINGS_DISCLAIMER = (
+    "Sock trends only. Not a diagnosis. Does not replace the official Owlet app "
+    "or Base Station alarms."
+)
+FINDINGS_NO_FEED_BEFORE = "no logged feed before"
+FINDINGS_LAST_FEED_BEFORE_PREFIX = "last feed before:"
+
+SHORT_SUSPECT_REASONS = {
+    SUSPECT_REASON_FROZEN: "frozen vitals",
+    SUSPECT_REASON_POST_GAP: "post-gap start",
+    SUSPECT_REASON_FLAT_MOTION: "flat low + motion",
+    SUSPECT_REASON_HR_JUMP: "HR jump",
+    SUSPECT_REASON_HANDLING: "handling note",
+}
 
 GLOSSARY_ENTRIES = (
-    (
-        "Deep sleep",
-        "Owlet sleep-state code 15. The sock classified this period as deep sleep.",
-    ),
-    (
-        "Light sleep",
-        "Owlet sleep-state code 8. The sock classified this period as light sleep.",
-    ),
-    (
-        "Awake",
-        "Owlet sleep-state code 1. The sock classified this period as awake.",
-    ),
-    (
-        "Inactive",
-        "Owlet sleep-state code 0. This app labels that code Inactive. The dashboard "
-        "describes it as Owlet not reporting a clear sleep stage. It is not the same as "
-        "an offline gap: offline or charging rows with missing or zero vitals are left "
-        "out of dip detection. An Inactive label can still appear on a stretch that has "
-        "live oxygen and heart-rate numbers.",
-    ),
+    ("Deep sleep", "Owlet code 15"),
+    ("Light sleep", "Owlet code 8"),
+    ("Awake", "Owlet code 1"),
+    ("Inactive", "Owlet code 0; live vitals, not an offline gap"),
 )
 
 
 def glossary_payload() -> list[dict[str, str]]:
     return [{"term": term, "meaning": meaning} for term, meaning in GLOSSARY_ENTRIES]
+
+
+def findings_plain_text(findings: dict[str, Any] | None) -> str:
+    """Join glance, table, caveat, and detail text for tests and PDF checks."""
+    payload = findings or {}
+    parts: list[str] = [
+        str(payload.get("title") or ""),
+        str(payload.get("glance_title") or ""),
+        str(payload.get("credible_title") or ""),
+        str(payload.get("suspect_line") or ""),
+        str(payload.get("disclaimer") or ""),
+        str(payload.get("detail_title") or ""),
+    ]
+    glance = payload.get("glance") or {}
+    parts.extend(str(line) for line in (glance.get("lines") or []))
+    for row in glance.get("metrics") or []:
+        parts.append(str(row.get("label") or ""))
+        parts.append(str(row.get("value") or ""))
+    for event in payload.get("credible_events") or []:
+        parts.extend(
+            str(event.get(key) or "")
+            for key in ("time", "duration", "lowest_o2", "sleep_state", "note", "feed")
+        )
+    parts.extend(str(item) for item in (payload.get("caveats") or []))
+    parts.extend(str(item) for item in (payload.get("sentences") or []))
+    for entry in payload.get("glossary") or []:
+        parts.append(str(entry.get("term") or ""))
+        parts.append(str(entry.get("meaning") or ""))
+    extra = payload.get("credible_overflow")
+    if extra:
+        parts.append(str(extra))
+    return " ".join(part for part in parts if part)
 
 
 def _fmt_o2(value: float | None) -> str:
@@ -73,10 +112,22 @@ def _fmt_o2(value: float | None) -> str:
     return f"{float(value):.0f}%"
 
 
+def _fmt_o2_one(value: float | None) -> str:
+    if value is None:
+        return "-"
+    return f"{float(value):.1f}%"
+
+
 def _fmt_seconds(value: int | None) -> str:
     if value is None:
         return "unknown"
     return f"{int(value)} seconds"
+
+
+def _fmt_seconds_short(value: int | None) -> str:
+    if value is None:
+        return "-"
+    return f"{int(value)}s"
 
 
 def _count_noun(count: int, singular: str, plural: str | None = None) -> str:
@@ -94,14 +145,25 @@ def _join_clocks(clocks: list[str]) -> str:
     return f"{', '.join(clocks[:-1])}, and {clocks[-1]}"
 
 
-def _nearest_feed(
+def _last_feed_before(
     moment: datetime,
     feeds: list[datetime],
 ) -> datetime | None:
-    if not feeds:
-        return None
     stamp = _as_utc(moment)
-    return min(feeds, key=lambda feed: abs((_as_utc(feed) - stamp).total_seconds()))
+    prior = [feed for feed in feeds if _as_utc(feed) < stamp]
+    if not prior:
+        return None
+    return max(prior, key=_as_utc)
+
+
+def _feed_before_label(moment: datetime, feeds: list[datetime], tz: tzinfo) -> str:
+    last = _last_feed_before(moment, feeds)
+    if last is None:
+        return FINDINGS_NO_FEED_BEFORE
+    minutes = int((_as_utc(moment) - _as_utc(last)).total_seconds() // 60)
+    clock = format_clock(last, tz)
+    short_clock = _as_utc(last).astimezone(tz).strftime("%H:%M")
+    return f"{FINDINGS_LAST_FEED_BEFORE_PREFIX} {short_clock or clock}, {minutes} min earlier"
 
 
 def _dip_sleep_label(dip: RawOxygenDip) -> str:
@@ -134,25 +196,54 @@ def _credible_listed_dips(
     return credible
 
 
-def _reason_summary(assessments: list[DipSuspectAssessment]) -> str:
+def _credible_listed_dips_by_time(
+    listed: list[RawOxygenDip],
+    assessments: list[DipSuspectAssessment],
+) -> list[RawOxygenDip]:
+    credible = _credible_listed_dips(listed, assessments)
+    credible.sort(key=lambda dip: _as_utc(dip.start_at))
+    return credible
+
+
+def _reason_summary(assessments: list[DipSuspectAssessment], *, short: bool = False) -> str:
     counts: dict[str, int] = {}
     for item in assessments:
         if not item.suspect:
             continue
         for reason in item.reasons:
-            counts[reason] = counts.get(reason, 0) + 1
+            label = SHORT_SUSPECT_REASONS.get(reason, reason) if short else reason
+            counts[label] = counts.get(label, 0) + 1
     if not counts:
         return ""
     parts = [f"{reason} ({count})" for reason, count in counts.items()]
     return "; ".join(parts)
 
 
-def _sleep_cluster_sentence(sleep_rows: list[dict[str, Any]]) -> str | None:
-    usable = [
+def _sleep_rows_for_glance(
+    sleep_rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    return [
         row
         for row in sleep_rows
         if float(row.get("monitored_minutes") or 0) > 0
     ]
+
+
+def _sleep_extremes(
+    sleep_rows: list[dict[str, Any]],
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    usable = _sleep_rows_for_glance(sleep_rows)
+    if not usable:
+        return None, None
+    ranked = sorted(
+        usable,
+        key=lambda row: float(row.get("seconds_below_warn_per_monitored_hour") or 0),
+    )
+    return ranked[0], ranked[-1]
+
+
+def _sleep_cluster_sentence(sleep_rows: list[dict[str, Any]]) -> str | None:
+    usable = _sleep_rows_for_glance(sleep_rows)
     if len(usable) < 2:
         return None
     ranked = sorted(
@@ -233,6 +324,60 @@ def _deep_sleep_dip_sentence(
     )
 
 
+def _feeds_in_window(
+    care_events: list[dict[str, Any]],
+    day_start: datetime | None,
+    day_end: datetime | None,
+) -> list[datetime]:
+    feeds = logged_feed_times(care_events)
+    if day_start is None:
+        return feeds
+    window_start = _as_utc(day_start)
+    window_end = None if day_end is None else _as_utc(day_end)
+    return [
+        feed
+        for feed in feeds
+        if feed >= window_start and (window_end is None or feed < window_end)
+    ]
+
+
+def _feed_coverage_partial(
+    *,
+    feed_cycle: list[dict[str, Any]],
+    monitored_seconds: int,
+    feeds_in_day: list[datetime],
+    day_start: datetime | None,
+) -> bool:
+    covered = sum(int(bucket.get("monitored_seconds") or 0) for bucket in feed_cycle)
+    if monitored_seconds > 0 and covered / monitored_seconds < FINDINGS_PARTIAL_FEED_COVERAGE_FRACTION:
+        return True
+    if day_start is not None and feeds_in_day:
+        first_feed = min(feeds_in_day)
+        if first_feed - _as_utc(day_start) >= timedelta(hours=FEED_CYCLE_WINDOW_MINUTES // 60):
+            return True
+    return False
+
+
+def _top_post_feed_bucket(
+    feed_cycle: list[dict[str, Any]],
+) -> tuple[str, float] | None:
+    bucket_rates = [
+        (
+            str(bucket.get("label") or ""),
+            float(bucket.get("seconds_below_warn_per_monitored_hour") or 0),
+            float(bucket.get("monitored_minutes") or 0),
+        )
+        for bucket in feed_cycle
+        if float(bucket.get("monitored_minutes") or 0) > 0
+    ]
+    if not bucket_rates:
+        return None
+    top = max(bucket_rates, key=lambda item: item[1])
+    if top[1] <= 0:
+        return None
+    return top[0], top[1]
+
+
 def _feed_pattern_sentence(
     *,
     listed: list[RawOxygenDip],
@@ -246,13 +391,7 @@ def _feed_pattern_sentence(
     day_end: datetime | None,
 ) -> list[str]:
     sentences: list[str] = []
-    feeds = logged_feed_times(care_events)
-    if day_start is not None and day_end is not None:
-        window_start = _as_utc(day_start)
-        window_end = _as_utc(day_end)
-        feeds_in_day = [feed for feed in feeds if window_start <= feed < window_end]
-    else:
-        feeds_in_day = list(feeds)
+    feeds_in_day = _feeds_in_window(care_events, day_start, day_end)
     if feed_source == FEED_ANCHOR_SOURCE_ESTIMATED or not feeds_in_day:
         sentences.append(
             "No feeds were logged for this day, so the feed-cycle table uses estimated "
@@ -269,15 +408,24 @@ def _feed_pattern_sentence(
         sentences.append(
             "Few feeds were logged, so the feed-timing pattern is incomplete."
         )
-    covered = sum(int(bucket.get("monitored_seconds") or 0) for bucket in feed_cycle)
-    if monitored_seconds > 0 and covered / monitored_seconds < FINDINGS_PARTIAL_FEED_COVERAGE_FRACTION:
-        sentences.append(
-            "Logged feeds do not cover the whole monitored day, so morning or other "
-            "unlogged periods are missing from the feed-cycle table."
-        )
-    elif day_start is not None and feeds_in_day:
-        first_feed = min(feeds_in_day)
-        if first_feed - _as_utc(day_start) >= timedelta(hours=FEED_CYCLE_WINDOW_MINUTES // 60):
+    if _feed_coverage_partial(
+        feed_cycle=feed_cycle,
+        monitored_seconds=monitored_seconds,
+        feeds_in_day=feeds_in_day,
+        day_start=day_start,
+    ):
+        if (
+            monitored_seconds > 0
+            and sum(int(bucket.get("monitored_seconds") or 0) for bucket in feed_cycle)
+            / monitored_seconds
+            < FINDINGS_PARTIAL_FEED_COVERAGE_FRACTION
+        ):
+            sentences.append(
+                "Logged feeds do not cover the whole monitored day, so morning or other "
+                "unlogged periods are missing from the feed-cycle table."
+            )
+        elif day_start is not None and feeds_in_day:
+            first_feed = min(feeds_in_day)
             sentences.append(
                 f"The first logged feed was at {format_clock(first_feed, tz)}, so earlier "
                 "monitored time is not included in the feed-cycle table."
@@ -285,38 +433,29 @@ def _feed_pattern_sentence(
     credible = _credible_listed_dips(listed, assessments)
     if credible and feeds_in_day:
         near = 0
+        window_seconds = FEED_CYCLE_WINDOW_MINUTES * 60
         for dip in credible:
-            nearest = _nearest_feed(dip.start_at, feeds_in_day)
-            if nearest is None:
+            last = _last_feed_before(dip.start_at, feeds_in_day)
+            if last is None:
                 continue
-            delta = abs((_as_utc(dip.start_at) - nearest).total_seconds())
-            if delta <= FEED_CYCLE_WINDOW_MINUTES * 60:
+            delta = (_as_utc(dip.start_at) - _as_utc(last)).total_seconds()
+            if 0 < delta <= window_seconds:
                 near += 1
         if near:
             sentences.append(
                 f"{near} of the {_count_noun(len(credible), 'unflagged listed dip')} started within "
-                f"{FEED_CYCLE_WINDOW_MINUTES // 60} hours of a logged feed."
+                f"{FEED_CYCLE_WINDOW_MINUTES // 60} hours after a logged feed."
             )
-    bucket_rates = [
-        (
-            str(bucket.get("label") or ""),
-            float(bucket.get("seconds_below_warn_per_monitored_hour") or 0),
-            float(bucket.get("monitored_minutes") or 0),
+    top = _top_post_feed_bucket(feed_cycle)
+    if top is not None:
+        sentences.append(
+            f"Among covered post-feed windows, low-oxygen time was highest "
+            f"{top[0]} after a feed ({top[1]:.0f} seconds per monitored hour)."
         )
-        for bucket in feed_cycle
-        if float(bucket.get("monitored_minutes") or 0) > 0
-    ]
-    if bucket_rates:
-        top = max(bucket_rates, key=lambda item: item[1])
-        if top[1] > 0:
-            sentences.append(
-                f"Among covered post-feed windows, low-oxygen time was highest "
-                f"{top[0]} after a feed ({top[1]:.0f} seconds per monitored hour)."
-            )
     return sentences
 
 
-def _coverage_caveats(
+def _coverage_caveat_flags(
     *,
     readings: list[Any],
     care_events: list[dict[str, Any]],
@@ -324,8 +463,12 @@ def _coverage_caveats(
     tz: tzinfo,
     day_start: datetime | None,
     day_end: datetime | None,
-) -> list[str]:
-    sentences: list[str] = []
+    feed_source: str,
+    feed_cycle: list[dict[str, Any]],
+    monitored_seconds: int,
+) -> tuple[list[str], list[str]]:
+    terse: list[str] = []
+    detail: list[str] = []
     charging = 0
     offline = 0
     for reading in readings:
@@ -337,49 +480,187 @@ def _coverage_caveats(
         bits = []
         if charging:
             bits.append("charging")
+            terse.append("Charging gaps")
         if offline:
             bits.append("offline or missing-vital")
-        sentences.append(
+            terse.append("Offline or missing-vital gaps")
+        detail.append(
             "The day includes " + " and ".join(bits) + " gaps, so some periods have no live oxygen trace."
         )
-    if day_start is not None:
-        day_feeds = [
-            feed
-            for feed in logged_feed_times(care_events)
-            if day_end is None or _as_utc(day_start) <= feed < _as_utc(day_end)
-        ]
-        if day_feeds:
-            first = min(day_feeds)
-            if first - _as_utc(day_start) >= timedelta(hours=FEED_CYCLE_WINDOW_MINUTES // 60):
-                sentences.append(
-                    f"Feeds were not logged before {format_clock(first, tz)}, so feed timing "
-                    "for the earlier part of the day is unknown."
-                )
+    feeds_in_day = _feeds_in_window(care_events, day_start, day_end)
+    if feed_source == FEED_ANCHOR_SOURCE_ESTIMATED or not feeds_in_day:
+        terse.append("No logged feeds")
+    elif day_start is not None and feeds_in_day:
+        first = min(feeds_in_day)
+        if first - _as_utc(day_start) >= timedelta(hours=FEED_CYCLE_WINDOW_MINUTES // 60):
+            short_clock = first.astimezone(tz).strftime("%H:%M")
+            terse.append(f"Feeds logged from {short_clock} only")
+            detail.append(
+                f"Feeds were not logged before {format_clock(first, tz)}, so feed timing "
+                "for the earlier part of the day is unknown."
+            )
+    if _feed_coverage_partial(
+        feed_cycle=feed_cycle,
+        monitored_seconds=monitored_seconds,
+        feeds_in_day=feeds_in_day,
+        day_start=day_start,
+    ) and feeds_in_day:
+        if "Feeds logged from" not in " ".join(terse):
+            terse.append("Partial feed coverage")
     if partial_day:
-        sentences.append(
+        terse.append("Partial day")
+        detail.append(
             "This is a partial-day report, extracted before the local day ended."
         )
-    return sentences
+    # Keep unique terse caveats in insertion order.
+    seen: set[str] = set()
+    unique_terse: list[str] = []
+    for item in terse:
+        if item in seen:
+            continue
+        seen.add(item)
+        unique_terse.append(item)
+    return unique_terse, detail
 
 
-def build_key_findings(
+def _glance_metrics(
     *,
     report: dict[str, Any],
+    listed_count: int,
+    suspect_count: int,
+    credible_count: int,
+    as_is: dict[str, Any],
+    excluding: dict[str, Any],
+    sleep_rows: list[dict[str, Any]],
+    feed_cycle: list[dict[str, Any]],
+    feed_source: str,
+    feeds_in_day: list[datetime],
+    monitored_seconds: int,
+    day_start: datetime | None,
+    summary_report: bool,
+    min_duration: int,
+    raw_count: int,
+) -> tuple[list[dict[str, str]], list[str]]:
+    lowest = report.get("lowest_oxygen")
+    if lowest is None:
+        lowest = as_is.get("lowest_oxygen")
+    longest_credible = excluding.get("longest_stretch_seconds")
+    if not longest_credible:
+        longest_credible = as_is.get("longest_stretch_seconds")
+    calmest, worst = _sleep_extremes(sleep_rows)
+    metrics = [
+        {
+            "label": "Long dips" if summary_report else "Listed dips",
+            "value": (
+                f"{listed_count} total / {suspect_count} suspect / {credible_count} credible"
+            ),
+        },
+        {"label": "Lowest O2", "value": _fmt_o2_one(None if lowest is None else float(lowest))},
+        {
+            "label": "Time <90%",
+            "value": (
+                f"{_fmt_seconds_short(as_is.get('seconds_below_warn'))} recorded / "
+                f"{_fmt_seconds_short(excluding.get('seconds_below_warn'))} excl. suspect"
+            ),
+        },
+        {
+            "label": "Longest credible stretch",
+            "value": _fmt_seconds_short(
+                None if longest_credible is None else int(longest_credible)
+            ),
+        },
+    ]
+    if calmest is not None and worst is not None:
+        metrics.append(
+            {
+                "label": "Sleep (s<warn/h)",
+                "value": (
+                    f"calmest {calmest.get('label')} "
+                    f"({float(calmest.get('seconds_below_warn_per_monitored_hour') or 0):.0f}) · "
+                    f"worst {worst.get('label')} "
+                    f"({float(worst.get('seconds_below_warn_per_monitored_hour') or 0):.0f})"
+                ),
+            }
+        )
+    top = _top_post_feed_bucket(feed_cycle)
+    if feed_source == FEED_ANCHOR_SOURCE_ESTIMATED or not feeds_in_day:
+        metrics.append(
+            {
+                "label": "Post-feed low O2",
+                "value": "no logged feeds; estimated anchors",
+            }
+        )
+    elif top is not None:
+        coverage = (
+            "partial coverage"
+            if _feed_coverage_partial(
+                feed_cycle=feed_cycle,
+                monitored_seconds=monitored_seconds,
+                feeds_in_day=feeds_in_day,
+                day_start=day_start,
+            )
+            else "logged windows"
+        )
+        metrics.append(
+            {
+                "label": "Post-feed low O2",
+                "value": f"{top[0]} ({top[1]:.0f}s/h); {coverage}",
+            }
+        )
+    lines = [f"{row['label']}: {row['value']}" for row in metrics]
+    if summary_report:
+        lines.insert(
+            0,
+            f"{listed_count} dips >= {min_duration}s of {raw_count} raw dips",
+        )
+    return metrics, lines
+
+
+def _credible_event_rows(
+    *,
+    listed: list[RawOxygenDip],
+    assessments: list[DipSuspectAssessment],
+    notes: list[Any],
+    feeds: list[datetime],
     tz: tzinfo,
-    partial_day: bool = False,
-    day_start: datetime | None = None,
-    day_end: datetime | None = None,
-) -> dict[str, Any]:
-    listed: list[RawOxygenDip] = list(report.get("dips") or [])
-    assessments: list[DipSuspectAssessment] = list(
-        report.get("listed_suspect_assessments") or report.get("suspect_assessments") or []
-    )
-    listed_assessments = []
-    for dip in listed:
-        item = assessment_for_dip(dip, assessments)
-        if item is None:
-            item = DipSuspectAssessment(start_at=dip.start_at)
-        listed_assessments.append(item)
+) -> tuple[list[dict[str, str]], str]:
+    credible = _credible_listed_dips_by_time(listed, assessments)
+    note_by_start = {
+        _as_utc(dip.start_at).isoformat(): _note_for_index(notes, index)
+        for index, dip in enumerate(listed)
+    }
+    rows: list[dict[str, str]] = []
+    shown = credible[:FINDINGS_GLANCE_MAX_CREDIBLE_EVENTS]
+    for dip in shown:
+        rows.append(
+            {
+                "time": format_clock(dip.start_at, tz),
+                "duration": f"{dip.duration_seconds}s",
+                "lowest_o2": _fmt_o2(dip.lowest_oxygen),
+                "sleep_state": _dip_sleep_label(dip),
+                "note": note_by_start.get(_as_utc(dip.start_at).isoformat()) or "",
+                "feed": _feed_before_label(dip.start_at, feeds, tz),
+            }
+        )
+    overflow = ""
+    remaining = len(credible) - len(shown)
+    if remaining > 0:
+        overflow = f"+{remaining} more credible dips in the tables below"
+    return rows, overflow
+
+
+def _detail_sentences(
+    *,
+    report: dict[str, Any],
+    listed: list[RawOxygenDip],
+    listed_assessments: list[DipSuspectAssessment],
+    credible: list[RawOxygenDip],
+    tz: tzinfo,
+    partial_day: bool,
+    day_start: datetime | None,
+    day_end: datetime | None,
+    coverage_detail: list[str],
+) -> list[str]:
     summary = report.get("executive_summary") or {}
     as_is = summary.get("episode_summary") or {}
     excluding = summary.get("episode_summary_excluding_suspect") or {}
@@ -390,7 +671,6 @@ def build_key_findings(
     raw_count = int(report.get("raw_dip_count") or 0)
     listed_count = len(listed)
     suspect_count = sum(1 for item in listed_assessments if item.suspect)
-    credible = _credible_listed_dips(listed, listed_assessments)
     notes = report.get("dip_notes") or []
     feeds = logged_feed_times(report.get("care_events") or [])
     sentences: list[str] = []
@@ -420,28 +700,12 @@ def build_key_findings(
                 day_end=day_end,
             )
         )
-        sentences.extend(
-            _coverage_caveats(
-                readings=report.get("day_readings") or report.get("readings") or [],
-                care_events=report.get("care_events") or [],
-                partial_day=partial_day,
-                tz=tz,
-                day_start=day_start,
-                day_end=day_end,
-            )
-        )
+        sentences.extend(coverage_detail)
         sentences.append(
             "These notes describe recorded sock trends only. They are not a diagnosis "
             "and they do not replace the official Owlet app or Base Station alarms."
         )
-        return {
-            "title": KEY_FINDINGS_TITLE,
-            "sentences": sentences,
-            "glossary": glossary_payload(),
-            "listed_dip_count": listed_count,
-            "suspect_dip_count": 0,
-            "credible_dip_count": 0,
-        }
+        return sentences
 
     if summary_report:
         sentences.append(
@@ -489,12 +753,7 @@ def build_key_findings(
             for index, dip in enumerate(listed)
         }
         for dip in credible[:FINDINGS_MAX_CREDIBLE_EVENTS]:
-            nearest = _nearest_feed(dip.start_at, feeds)
-            feed_bit = "no logged feed within 3 hours"
-            if nearest is not None:
-                delta = abs((_as_utc(dip.start_at) - nearest).total_seconds())
-                if delta <= FEED_CYCLE_WINDOW_MINUTES * 60:
-                    feed_bit = f"nearest logged feed {format_clock(nearest, tz)}"
+            feed_bit = _feed_before_label(dip.start_at, feeds, tz)
             note = note_by_start.get(_as_utc(dip.start_at).isoformat()) or ""
             note_bit = f" Note: {note}." if note else ""
             sentences.append(
@@ -523,22 +782,112 @@ def build_key_findings(
             day_end=day_end,
         )
     )
-    sentences.extend(
-        _coverage_caveats(
-            readings=report.get("day_readings") or report.get("readings") or [],
-            care_events=report.get("care_events") or [],
-            partial_day=partial_day,
-            tz=tz,
-            day_start=day_start,
-            day_end=day_end,
-        )
-    )
+    sentences.extend(coverage_detail)
     sentences.append(
         "These notes describe recorded sock trends only. They are not a diagnosis "
         "and they do not replace the official Owlet app or Base Station alarms."
     )
+    return sentences
+
+
+def build_key_findings(
+    *,
+    report: dict[str, Any],
+    tz: tzinfo,
+    partial_day: bool = False,
+    day_start: datetime | None = None,
+    day_end: datetime | None = None,
+) -> dict[str, Any]:
+    listed: list[RawOxygenDip] = list(report.get("dips") or [])
+    assessments: list[DipSuspectAssessment] = list(
+        report.get("listed_suspect_assessments") or report.get("suspect_assessments") or []
+    )
+    listed_assessments = []
+    for dip in listed:
+        item = assessment_for_dip(dip, assessments)
+        if item is None:
+            item = DipSuspectAssessment(start_at=dip.start_at)
+        listed_assessments.append(item)
+    summary = report.get("executive_summary") or {}
+    as_is = summary.get("episode_summary") or {}
+    excluding = summary.get("episode_summary_excluding_suspect") or {}
+    sleep_rows = summary.get("sleep_states") or []
+    sleep_excluding = summary.get("sleep_states_excluding_suspect") or sleep_rows
+    min_duration = int(report.get("min_duration_seconds") or 0)
+    summary_report = min_duration >= SUMMARY_MIN_DURATION_SECONDS
+    raw_count = int(report.get("raw_dip_count") or 0)
+    listed_count = len(listed)
+    suspect_count = sum(1 for item in listed_assessments if item.suspect)
+    credible = _credible_listed_dips(listed, listed_assessments)
+    notes = report.get("dip_notes") or []
+    feeds = logged_feed_times(report.get("care_events") or [])
+    feed_source = str(summary.get("feed_anchor_source") or "")
+    feed_cycle = summary.get("feed_cycle_excluding_suspect") or summary.get("feed_cycle") or []
+    monitored_seconds = int(summary.get("monitored_seconds") or 0)
+    feeds_in_day = _feeds_in_window(report.get("care_events") or [], day_start, day_end)
+    caveats, coverage_detail = _coverage_caveat_flags(
+        readings=report.get("day_readings") or report.get("readings") or [],
+        care_events=report.get("care_events") or [],
+        partial_day=partial_day,
+        tz=tz,
+        day_start=day_start,
+        day_end=day_end,
+        feed_source=feed_source,
+        feed_cycle=feed_cycle,
+        monitored_seconds=monitored_seconds,
+    )
+    glance_sleep = sleep_excluding if suspect_count else sleep_rows
+    metrics, glance_lines = _glance_metrics(
+        report=report,
+        listed_count=listed_count,
+        suspect_count=suspect_count,
+        credible_count=len(credible),
+        as_is=as_is,
+        excluding=excluding,
+        sleep_rows=glance_sleep,
+        feed_cycle=feed_cycle,
+        feed_source=feed_source,
+        feeds_in_day=feeds_in_day,
+        monitored_seconds=monitored_seconds,
+        day_start=day_start,
+        summary_report=summary_report,
+        min_duration=min_duration,
+        raw_count=raw_count,
+    )
+    credible_events, overflow = _credible_event_rows(
+        listed=listed,
+        assessments=listed_assessments,
+        notes=notes,
+        feeds=feeds,
+        tz=tz,
+    )
+    reason_text = _reason_summary(listed_assessments, short=True)
+    if suspect_count:
+        suspect_line = f"Suspect: {suspect_count}" + (f" - {reason_text}" if reason_text else "")
+    else:
+        suspect_line = "Suspect: 0"
+    sentences = _detail_sentences(
+        report=report,
+        listed=listed,
+        listed_assessments=listed_assessments,
+        credible=credible,
+        tz=tz,
+        partial_day=partial_day,
+        day_start=day_start,
+        day_end=day_end,
+        coverage_detail=coverage_detail,
+    )
     return {
         "title": KEY_FINDINGS_TITLE,
+        "glance_title": GLANCE_TITLE,
+        "credible_title": CREDIBLE_EVENTS_TITLE,
+        "detail_title": FINDINGS_DETAIL_TITLE,
+        "glance": {"metrics": metrics, "lines": glance_lines},
+        "credible_events": credible_events,
+        "credible_overflow": overflow,
+        "suspect_line": suspect_line,
+        "caveats": caveats,
+        "disclaimer": FINDINGS_DISCLAIMER,
         "sentences": sentences,
         "glossary": glossary_payload(),
         "listed_dip_count": listed_count,

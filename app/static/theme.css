@@ -392,7 +392,8 @@ body.themed * { box-sizing: border-box; }
 .focus-dip header span { color: var(--dim); font-size: 12px; }
 .focus-dip header .depth { margin-left: auto; color: var(--warn); font-weight: 600; }
 .focus-dip p { margin: 6px 0 0; color: var(--dim); font-size: 12px; line-height: 1.45; }
-.focus-dip-note { margin-top: 6px; color: var(--warn); font-size: 11.5px; }
+.focus-dip-note { margin-top: 6px; color: var(--warn); font-size: 11.5px;
+  overflow-wrap: anywhere; white-space: pre-wrap; }
 .dip-note-list { margin-top: 8px; display: grid; gap: 6px; }
 .dip-note { display: flex; gap: 8px; align-items: center; font-size: 13px;
   line-height: 1.4; color: var(--ink); background: var(--accent-soft);

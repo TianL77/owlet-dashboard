@@ -3,8 +3,14 @@ from zoneinfo import ZoneInfo
 
 from app.models import OwletReading
 from app.oxygen_dip_findings import (
+    CREDIBLE_EVENTS_TITLE,
+    FINDINGS_DETAIL_TITLE,
+    FINDINGS_LAST_FEED_BEFORE_PREFIX,
+    FINDINGS_NO_FEED_BEFORE,
+    GLANCE_TITLE,
     GLOSSARY_TITLE,
     KEY_FINDINGS_TITLE,
+    findings_plain_text,
     format_feed_cycle_source_note,
 )
 from app.oxygen_dip_report import render_oxygen_dip_pdf
@@ -71,15 +77,18 @@ def test_key_findings_no_dips_still_explains_the_day():
         min_duration_seconds=SUMMARY_MIN_DURATION_SECONDS,
     )
     findings = report["key_findings"]
-    text = " ".join(findings["sentences"])
+    text = findings_plain_text(findings)
+    detail = " ".join(findings["sentences"])
     assert findings["title"] == KEY_FINDINGS_TITLE
-    assert "No dips" in text
+    assert findings["glance_title"] == GLANCE_TITLE
+    assert "No dips" in detail
     assert "estimated" in text.lower() or "No feeds were logged" in text
-    assert "not a diagnosis" in text
+    assert "not a diagnosis" in text.lower() or "Not a diagnosis" in text
     assert any(entry["term"] == "Inactive" for entry in findings["glossary"])
     inactive = next(entry["meaning"] for entry in findings["glossary"] if entry["term"] == "Inactive")
     assert "code 0" in inactive
-    assert "not the same as" in inactive.lower() or "not the same as an offline" in inactive
+    assert "offline" in inactive.lower()
+    assert findings["suspect_line"].startswith("Suspect:")
 
 
 def test_key_findings_no_feeds_logged_uses_estimated_anchor_caveat():
@@ -91,7 +100,7 @@ def test_key_findings_no_feeds_logged_uses_estimated_anchor_caveat():
         day_start=START,
         day_end=START + timedelta(hours=3),
     )
-    text = " ".join(report["key_findings"]["sentences"])
+    text = findings_plain_text(report["key_findings"])
     assert "No feeds were logged" in text
     note = format_feed_cycle_source_note(
         source=FEED_ANCHOR_SOURCE_ESTIMATED,
@@ -120,6 +129,7 @@ def test_key_findings_all_suspect_does_not_invent_a_credible_event():
     assert findings["credible_dip_count"] == 0
     assert "Every listed dip was flagged" in text
     assert "more credible listed events" not in text
+    assert findings["credible_events"] == []
 
 
 def test_key_findings_names_credible_events_without_hardcoded_clock_times():
@@ -134,11 +144,13 @@ def test_key_findings_names_credible_events_without_hardcoded_clock_times():
         day_end=START + timedelta(hours=3),
         min_duration_seconds=SUMMARY_MIN_DURATION_SECONDS,
     )
-    text = " ".join(report["key_findings"]["sentences"])
+    findings = report["key_findings"]
+    text = findings_plain_text(findings)
     dip = report["dips"][0]
     clock = dip.start_at.astimezone(TZ).strftime("%H:%M:%S")
     assert clock in text
-    assert "lowest oxygen" in text
+    assert "lowest oxygen" in " ".join(findings["sentences"])
+    assert findings["credible_events"]
     assert "Logged feeds from the care log" in format_feed_cycle_source_note(
         source=FEED_ANCHOR_SOURCE_LOGGED,
         care_events=report["care_events"],
@@ -147,6 +159,111 @@ def test_key_findings_names_credible_events_without_hardcoded_clock_times():
         window_start=START,
         window_end=START + timedelta(hours=3),
     )
+
+
+def _shift_readings(rows: list[OwletReading], seconds: int) -> list[OwletReading]:
+    shifted = []
+    for row in rows:
+        shifted.append(
+            OwletReading(
+                device_serial=row.device_serial,
+                recorded_at=row.recorded_at + timedelta(seconds=seconds),
+                heart_rate=row.heart_rate,
+                oxygen_saturation=row.oxygen_saturation,
+                movement=row.movement,
+                sleep_state=row.sleep_state,
+                charging=row.charging,
+            )
+        )
+    return shifted
+
+
+def test_last_feed_before_ignores_feeds_after_the_dip():
+    rows = _shift_readings(_credible_dip_rows(), 40 * 60)
+    dip_start = START + timedelta(minutes=40, seconds=10)
+    later_feed = dip_start + timedelta(minutes=40)
+    earlier_feed = dip_start - timedelta(minutes=25)
+    report = build_dip_report(
+        rows,
+        o2_warn=90,
+        care_events=[
+            {"kind": CARE_EVENT_FEED_KIND, "at": later_feed.isoformat()},
+            {"kind": CARE_EVENT_FEED_KIND, "at": earlier_feed.isoformat()},
+        ],
+        tz=TZ,
+        day_start=START,
+        day_end=START + timedelta(hours=3),
+        min_duration_seconds=SUMMARY_MIN_DURATION_SECONDS,
+    )
+    findings = report["key_findings"]
+    detail = " ".join(findings["sentences"])
+    later_clock = later_feed.astimezone(TZ).strftime("%H:%M")
+    earlier_clock = earlier_feed.astimezone(TZ).strftime("%H:%M")
+    credible_sentence = next(
+        sentence for sentence in findings["sentences"] if FINDINGS_LAST_FEED_BEFORE_PREFIX in sentence
+    )
+    assert earlier_clock in credible_sentence
+    assert later_clock not in credible_sentence
+    assert later_clock not in findings["credible_events"][0]["feed"]
+    assert earlier_clock in findings["credible_events"][0]["feed"]
+    assert "started within 3 hours after a logged feed" in detail
+    assert "nearest logged feed" not in detail
+
+
+def test_no_logged_feed_before_when_only_later_feeds_exist():
+    rows = _credible_dip_rows()
+    dip_start = START + timedelta(seconds=10)
+    later_feed = dip_start + timedelta(hours=1)
+    report = build_dip_report(
+        rows,
+        o2_warn=90,
+        care_events=[{"kind": CARE_EVENT_FEED_KIND, "at": later_feed.isoformat()}],
+        tz=TZ,
+        day_start=START,
+        day_end=START + timedelta(hours=3),
+        min_duration_seconds=SUMMARY_MIN_DURATION_SECONDS,
+    )
+    findings = report["key_findings"]
+    detail = " ".join(findings["sentences"])
+    credible_sentence = next(
+        sentence for sentence in findings["sentences"] if FINDINGS_NO_FEED_BEFORE in sentence
+    )
+    later_clock = later_feed.astimezone(TZ).strftime("%H:%M:%S")
+    assert FINDINGS_NO_FEED_BEFORE in detail
+    assert "started within 3 hours after a logged feed" not in detail
+    assert findings["credible_events"][0]["feed"] == FINDINGS_NO_FEED_BEFORE
+    assert later_clock not in credible_sentence
+
+
+def test_glance_block_lists_compact_metrics_for_summary_and_daily():
+    rows = [_reading(0, oxygen=97)]
+    rows.extend(_frozen_dip_rows(10))
+    for row in _credible_dip_rows():
+        rows.append(
+            _reading(
+                int((row.recorded_at - START).total_seconds()) + 180,
+                oxygen=row.oxygen_saturation,
+                heart_rate=row.heart_rate,
+                movement=row.movement,
+                sleep_state=row.sleep_state,
+            )
+        )
+    for min_duration in (0, SUMMARY_MIN_DURATION_SECONDS):
+        report = build_dip_report(
+            rows,
+            o2_warn=90,
+            care_events=[],
+            tz=TZ,
+            min_duration_seconds=min_duration,
+        )
+        findings = report["key_findings"]
+        labels = [item["label"] for item in findings["glance"]["metrics"]]
+        assert "Lowest O2" in labels
+        assert "Time <90%" in labels
+        assert "Longest credible stretch" in labels
+        assert findings["credible_title"] == CREDIBLE_EVENTS_TITLE
+        assert findings["detail_title"] == FINDINGS_DETAIL_TITLE
+        assert findings["sentences"]
 
 
 def test_pdf_page_one_includes_findings_glossary_and_suspect_tag():
@@ -179,6 +296,9 @@ def test_pdf_page_one_includes_findings_glossary_and_suspect_tag():
     pdf = render_oxygen_dip_pdf(report, day_iso="2026-07-02", tz=TZ)
     text = pdf.decode("latin-1", errors="ignore")
     assert KEY_FINDINGS_TITLE in text
+    assert GLANCE_TITLE in text
+    assert CREDIBLE_EVENTS_TITLE in text
+    assert FINDINGS_DETAIL_TITLE in text
     assert GLOSSARY_TITLE in text
     assert "Inactive" in text
     assert "code 0" in text
