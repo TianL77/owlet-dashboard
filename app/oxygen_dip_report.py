@@ -7,6 +7,7 @@ writes O2 rather than the O₂ glyph.
 
 from __future__ import annotations
 
+import math
 from datetime import UTC, datetime, tzinfo
 from typing import Any
 
@@ -61,6 +62,14 @@ from app.oxygen_dip_labels import (
     O2_AXIS_MAJOR_STEP_PERCENT,
     O2_AXIS_MINOR_STEP_PERCENT,
     PDF_LEGEND_TEXT_COLOR,
+    PDF_AXIS_LABEL_MIN_GAP_MM,
+    PDF_AXIS_TARGET_MAX_LABELS,
+    PDF_HR_AXIS_PAD_BPM,
+    PDF_HR_AXIS_STEP_BPM,
+    PDF_HR_AXIS_WIDE_STEP_BPM,
+    PDF_HR_AXIS_WIDER_STEP_BPM,
+    PDF_MOVE_AXIS_PAD,
+    PDF_MOVE_AXIS_STEPS,
     PDF_O2_LABEL_CROWDED_STEP_PERCENT,
     PDF_O2_LABEL_MIN_GAP_MM,
     PDF_O2_LABEL_STEP_PERCENT,
@@ -128,8 +137,21 @@ PDF_TRACE_PAD_SECONDS = 60
 PDF_DIP_CHART_HEIGHT_MM = 36
 PDF_DIP_BLOCK_HEIGHT_MM = 102
 PDF_PAGE_BOTTOM_MM = 278
-PDF_AXIS_LEFT_GUTTER_MM = 18
-PDF_AXIS_RIGHT_GUTTER_MM = 24
+PDF_AXIS_LEFT_GUTTER_MM = 12.5
+PDF_AXIS_TICK_MARK_MM = 1.3
+PDF_AXIS_LABEL_GAP_MM = 0.7
+PDF_RIGHT_HR_COLUMN_WIDTH_MM = 8.2
+PDF_RIGHT_COLUMN_GAP_MM = 1.2
+PDF_RIGHT_MOVE_COLUMN_WIDTH_MM = 6.4
+PDF_AXIS_RIGHT_GUTTER_MM = (
+    PDF_AXIS_TICK_MARK_MM
+    + PDF_AXIS_LABEL_GAP_MM
+    + PDF_RIGHT_HR_COLUMN_WIDTH_MM
+    + PDF_RIGHT_COLUMN_GAP_MM
+    + PDF_AXIS_TICK_MARK_MM
+    + PDF_AXIS_LABEL_GAP_MM
+    + PDF_RIGHT_MOVE_COLUMN_WIDTH_MM
+)
 PDF_AXIS_TITLE_ABOVE_MM = 3.6
 PDF_OVERLAY_TOP_PAD_MM = 6.0
 PDF_GRID_MINOR_COLOR = (226, 222, 214)
@@ -149,8 +171,6 @@ PDF_MARKER_RADIUS_MM = 0.65
 PDF_TIME_TICK_LABEL_HALF_WIDTH_MM = 7
 PDF_TIME_TICK_LABEL_WIDTH_MM = 14
 PDF_MIN_TICK_GAP_MM = 16.5
-PDF_RIGHT_HR_LABEL_OFFSET_MM = 1.2
-PDF_RIGHT_MOVE_LABEL_OFFSET_MM = 9.0
 PDF_GRID_COLOR = (214, 210, 202)
 PDF_TICK_COLOR = (160, 160, 160)
 PDF_TITLE = "Owlet Dashboard - daily O2 dip report"
@@ -207,6 +227,9 @@ PDF_SUMMARY_FILENAME_PREFIX = "owlet-oxygen-dips-summary-45s"
 PDF_O2_COLOR = (37, 99, 180)
 PDF_HR_COLOR = (162, 28, 175)
 PDF_MOVE_COLOR = (180, 120, 20)
+PDF_O2_LABEL_COLOR = (22, 64, 128)
+PDF_HR_LABEL_COLOR = (96, 16, 112)
+PDF_MOVE_LABEL_COLOR = (112, 68, 8)
 PDF_WARN_COLOR = (185, 28, 28)
 PDF_CRITICAL_COLOR = (127, 29, 29)
 PDF_O2_FLOOR = 70.0
@@ -337,24 +360,6 @@ def _aware(moment: datetime) -> datetime:
     if moment.tzinfo is None:
         return moment.replace(tzinfo=UTC)
     return moment
-
-
-def _series_bounds(
-    values: list[float],
-    *,
-    floor: float | None = None,
-    ceiling: float | None = None,
-) -> tuple[float, float]:
-    lo = min(values)
-    hi = max(values)
-    if floor is not None:
-        lo = min(lo, floor)
-    if ceiling is not None:
-        hi = max(hi, ceiling)
-    if hi <= lo:
-        hi = lo + 1
-    pad = (hi - lo) * PDF_SCALE_PAD_FRACTION
-    return lo - pad, hi + pad
 
 
 def _y_of(value: float, lo: float, hi: float, top: float, height: float) -> float:
@@ -692,6 +697,48 @@ def _o2_axis_bounds(values: list[float]) -> tuple[float, float]:
     return float(snapped_lo), float(snapped_hi)
 
 
+def _choose_axis_step(span: float, steps: tuple[float, ...], max_labels: int) -> float:
+    safe_span = max(span, steps[0])
+    for step in steps:
+        label_count = int(round(safe_span / step)) + 1
+        if label_count <= max_labels:
+            return float(step)
+    return float(steps[-1])
+
+
+def nice_hr_axis(values: list[float]) -> tuple[float, float, float]:
+    """Pad heart rate to round bounds and pick a 5 or 10 bpm step."""
+    samples = values or [0.0, 1.0]
+    lo = min(samples)
+    hi = max(samples)
+    pad = max(float(PDF_HR_AXIS_PAD_BPM), (hi - lo) * PDF_SCALE_PAD_FRACTION)
+    raw_lo = max(0.0, lo - pad)
+    raw_hi = hi + pad
+    steps = (
+        float(PDF_HR_AXIS_STEP_BPM),
+        float(PDF_HR_AXIS_WIDE_STEP_BPM),
+        float(PDF_HR_AXIS_WIDER_STEP_BPM),
+    )
+    step = _choose_axis_step(raw_hi - raw_lo, steps, PDF_AXIS_TARGET_MAX_LABELS)
+    axis_lo = step * math.floor(raw_lo / step)
+    axis_hi = step * math.ceil(raw_hi / step)
+    if axis_hi <= axis_lo:
+        axis_hi = axis_lo + step
+    return float(axis_lo), float(axis_hi), float(step)
+
+
+def nice_movement_axis(values: list[float]) -> tuple[float, float, float]:
+    """Movement axis starts at 0 and uses a whole-number step."""
+    hi = max(values) if values else 0.0
+    pad = max(float(PDF_MOVE_AXIS_PAD), hi * PDF_SCALE_PAD_FRACTION)
+    raw_hi = max(hi + pad, float(PDF_MOVE_AXIS_STEPS[0]))
+    step = _choose_axis_step(raw_hi, tuple(float(item) for item in PDF_MOVE_AXIS_STEPS), PDF_AXIS_TARGET_MAX_LABELS)
+    axis_hi = step * math.ceil(raw_hi / step)
+    if axis_hi <= 0:
+        axis_hi = step
+    return 0.0, float(axis_hi), float(step)
+
+
 def _step_values(lo: float, hi: float, step: float) -> list[float]:
     if step <= 0 or hi < lo:
         return []
@@ -865,9 +912,8 @@ def draw_dip_overlay_chart(
     o2_scale_values = list(o2_vals) if o2_vals else [float(o2_warn)]
     o2_scale_values.extend([float(o2_warn), float(o2_critical)])
     o2_lo, o2_hi = _o2_axis_bounds(o2_scale_values)
-    hr_lo, hr_hi = _series_bounds(hr_vals or [0.0, 1.0])
-    mv_lo, mv_hi = _series_bounds(mv_vals or [0.0], floor=0.0)
-    mv_lo = 0.0
+    hr_lo, hr_hi, hr_step = nice_hr_axis(hr_vals)
+    mv_lo, mv_hi, mv_step = nice_movement_axis(mv_vals)
 
     samples = _overlay_samples(window, movement_source)
     nadir_index = _nadir_sample_index(samples, dip.lowest_oxygen_at)
@@ -985,48 +1031,64 @@ def draw_dip_overlay_chart(
             pdf.circle(marker_x, _y_of(float(value), lo, hi, top, height), PDF_MARKER_RADIUS_MM, style="F")
 
     pdf.set_font("Helvetica", size=6)
-    pdf.set_text_color(*PDF_O2_COLOR)
-    pdf.text(pdf.l_margin, top - PDF_AXIS_TITLE_ABOVE_MM, "O2 %")
+    o2_title = "O2 %"
+    o2_title_width = pdf.get_string_width(o2_title)
+    pdf.set_text_color(*PDF_O2_LABEL_COLOR)
+    pdf.text(
+        left - PDF_AXIS_TICK_MARK_MM - PDF_AXIS_LABEL_GAP_MM - o2_title_width,
+        top - PDF_AXIS_TITLE_ABOVE_MM,
+        o2_title,
+    )
     last_o2_label_y = -100.0
     o2_label_step = _o2_axis_label_step(o2_lo, o2_hi, height)
     o2_label_gap = 2.0 if o2_label_step <= 1.0 else 2.4
+    pdf.set_draw_color(*PDF_O2_LABEL_COLOR)
+    pdf.set_line_width(0.2)
     for value in _step_values(o2_lo, o2_hi, o2_label_step):
-        label_y = _y_of(value, o2_lo, o2_hi, top, height) + 1.1
+        tick_y = _y_of(value, o2_lo, o2_hi, top, height)
+        pdf.line(left - PDF_AXIS_TICK_MARK_MM, tick_y, left, tick_y)
+        label_y = tick_y + 1.1
         if abs(label_y - last_o2_label_y) < o2_label_gap:
             continue
-        pdf.text(pdf.l_margin, label_y, f"{value:.0f}")
+        label = f"{value:.0f}"
+        pdf.text(
+            left - PDF_AXIS_TICK_MARK_MM - PDF_AXIS_LABEL_GAP_MM - pdf.get_string_width(label),
+            label_y,
+            label,
+        )
         last_o2_label_y = label_y
-    hr_ticks = _step_values(hr_lo, hr_hi, max(5.0, round((hr_hi - hr_lo) / 3.0) or 5.0))
+    hr_ticks = _step_values(hr_lo, hr_hi, hr_step)
     if not hr_ticks:
         hr_ticks = [hr_lo, hr_hi]
-    pdf.set_text_color(*PDF_HR_COLOR)
-    pdf.text(left + width + PDF_RIGHT_HR_LABEL_OFFSET_MM, top - PDF_AXIS_TITLE_ABOVE_MM, "HR")
+    hr_label_x = left + width + PDF_AXIS_TICK_MARK_MM + PDF_AXIS_LABEL_GAP_MM
+    pdf.set_text_color(*PDF_HR_LABEL_COLOR)
+    pdf.text(hr_label_x, top - PDF_AXIS_TITLE_ABOVE_MM, "HR")
     last_hr_label_y = -100.0
-    for value in hr_ticks[:4]:
-        label_y = _y_of(value, hr_lo, hr_hi, top, height) + 1.1
-        if abs(label_y - last_hr_label_y) < 3.0:
+    pdf.set_draw_color(*PDF_HR_LABEL_COLOR)
+    for value in hr_ticks:
+        tick_y = _y_of(value, hr_lo, hr_hi, top, height)
+        pdf.line(left + width, tick_y, left + width + PDF_AXIS_TICK_MARK_MM, tick_y)
+        label_y = tick_y + 1.1
+        if abs(label_y - last_hr_label_y) < PDF_AXIS_LABEL_MIN_GAP_MM:
             continue
-        pdf.text(
-            left + width + PDF_RIGHT_HR_LABEL_OFFSET_MM,
-            label_y,
-            f"{value:.0f}",
-        )
+        pdf.text(hr_label_x, label_y, f"{value:.0f}")
         last_hr_label_y = label_y
-    mv_ticks = _step_values(mv_lo, mv_hi, max(5.0, round((mv_hi - mv_lo) / 3.0) or 5.0))
+    mv_ticks = _step_values(mv_lo, mv_hi, mv_step)
     if not mv_ticks:
         mv_ticks = [mv_lo, mv_hi]
-    pdf.set_text_color(*PDF_MOVE_COLOR)
-    pdf.text(left + width + PDF_RIGHT_MOVE_LABEL_OFFSET_MM, top - PDF_AXIS_TITLE_ABOVE_MM, "Mv")
+    mv_tick_x = hr_label_x + PDF_RIGHT_HR_COLUMN_WIDTH_MM + PDF_RIGHT_COLUMN_GAP_MM
+    mv_label_x = mv_tick_x + PDF_AXIS_TICK_MARK_MM + PDF_AXIS_LABEL_GAP_MM
+    pdf.set_text_color(*PDF_MOVE_LABEL_COLOR)
+    pdf.text(mv_label_x, top - PDF_AXIS_TITLE_ABOVE_MM, "Mv")
     last_mv_label_y = -100.0
-    for value in mv_ticks[:4]:
-        label_y = _y_of(value, mv_lo, mv_hi, top, height) + 1.1
-        if abs(label_y - last_mv_label_y) < 3.0:
+    pdf.set_draw_color(*PDF_MOVE_LABEL_COLOR)
+    for value in mv_ticks:
+        tick_y = _y_of(value, mv_lo, mv_hi, top, height)
+        pdf.line(mv_tick_x, tick_y, mv_tick_x + PDF_AXIS_TICK_MARK_MM, tick_y)
+        label_y = tick_y + 1.1
+        if abs(label_y - last_mv_label_y) < PDF_AXIS_LABEL_MIN_GAP_MM:
             continue
-        pdf.text(
-            left + width + PDF_RIGHT_MOVE_LABEL_OFFSET_MM,
-            label_y,
-            f"{value:.0f}",
-        )
+        pdf.text(mv_label_x, label_y, f"{value:.0f}")
         last_mv_label_y = label_y
 
     pdf.set_y(top + height + 1)

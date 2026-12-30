@@ -543,6 +543,9 @@ async def test_dashboard_endpoint_serves_html(tmp_path):
     assert "rgba(90,90,90,0.28)" in response.text
     assert "rgba(120,120,120,0.07)" in response.text
     assert "color(context)" in response.text
+    assert "DASHBOARD_HR_AXIS_STEPS" in response.text
+    assert "DASHBOARD_MOVE_AXIS_STEPS" in response.text
+    assert "applyReadableAxis" in response.text
     assert "All stored data" in response.text
     assert '<option selected value="24">24 hours</option>' in response.text
     assert '<option value="72">3 days</option>' in response.text
@@ -679,7 +682,8 @@ async def test_dashboard_endpoint_serves_html(tmp_path):
     assert "key === 'skin_temperature' ? null : 0" in response.text
     assert "reason: key === 'skin_temperature' ? 'missing' : 'offline-zero'" in response.text
     assert "offset: false" in response.text
-    assert "hr: { type: 'linear', position: 'left', min: 0" in response.text
+    assert "hr: { type: 'linear', position: 'left', title:" in response.text
+    assert "axis._dataMin = axis.min" in response.text
     assert "spo2: { type: 'linear', position: 'right', min: 70" in response.text
     assert "'skinTemperature', 'Skin temp °C', 'skin_temperature'" in response.text
     assert "metric-grid" not in response.text

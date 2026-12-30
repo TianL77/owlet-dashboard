@@ -2079,6 +2079,43 @@ DATA_BODY = r"""
       };
     }
 
+    const DASHBOARD_AXIS_TARGET_MAX_LABELS = 8;
+    const DASHBOARD_HR_AXIS_STEPS = [5, 10, 20, 25, 50];
+    const DASHBOARD_MOVE_AXIS_STEPS = [1, 2, 5, 10, 20, 50];
+    const DASHBOARD_HR_AXIS_PAD = 2;
+    const DASHBOARD_MOVE_AXIS_PAD = 1;
+    const DASHBOARD_HR_TICK_COLOR = '#6b1178';
+    const DASHBOARD_MOVE_TICK_COLOR = '#0f5c2e';
+
+    function chooseDashboardAxisStep(span, steps, maxLabels) {
+      const safeSpan = Math.max(span, steps[0]);
+      for (const step of steps) {
+        if (Math.round(safeSpan / step) + 1 <= maxLabels) return step;
+      }
+      return steps[steps.length - 1];
+    }
+
+    function applyReadableAxis(scale, { startAtZero = false, steps, pad, color }) {
+      const dataMin = Number.isFinite(scale._dataMin) ? scale._dataMin : scale.min;
+      const dataMax = Number.isFinite(scale._dataMax) ? scale._dataMax : scale.max;
+      const safeMin = Number.isFinite(dataMin) ? dataMin : 0;
+      const safeMax = Number.isFinite(dataMax) ? dataMax : safeMin + steps[0];
+      const rawMin = startAtZero ? 0 : Math.max(0, safeMin - Math.max(pad, (safeMax - safeMin) * 0.08));
+      const rawMax = safeMax + Math.max(pad, (safeMax - safeMin) * 0.08);
+      const step = chooseDashboardAxisStep(rawMax - rawMin, steps, DASHBOARD_AXIS_TARGET_MAX_LABELS);
+      const axisMin = startAtZero ? 0 : step * Math.floor(rawMin / step);
+      let axisMax = step * Math.ceil(rawMax / step);
+      if (axisMax <= axisMin) axisMax = axisMin + step;
+      scale.min = axisMin;
+      scale.max = axisMax;
+      const ticks = [];
+      for (let value = axisMin; value <= axisMax + 1e-9; value += step) {
+        ticks.push({ value: Math.round(value * 1000) / 1000 });
+      }
+      scale.ticks = ticks;
+      scale._readableTickColor = color;
+    }
+
     function chartOptions(extraScales, options = {}) {
       const mobile = window.matchMedia('(max-width: 640px)').matches;
       const scales = { x: xScaleOptions({ hideTicks: options.hideXTicks }), ...extraScales };
@@ -2093,6 +2130,8 @@ DATA_BODY = r"""
         if (scale.title) scale.title.display = true;
         if (key === 'x') return;
         const oxygenAxis = key === 'spo2' || key === 'oxygen';
+        const heartAxis = key === 'hr' || key === 'heart';
+        const moveAxis = key === 'move';
         scale.ticks = {
           callback: axisTick,
           padding: 6,
@@ -2103,8 +2142,25 @@ DATA_BODY = r"""
             maxTicksLimit: 31,
             autoSkip: false,
             callback: (value) => (Math.abs(Number(value) % 5) < 0.001 ? axisTick(value) : '')
+          } : {}),
+          ...((heartAxis || moveAxis) ? {
+            maxTicksLimit: DASHBOARD_AXIS_TARGET_MAX_LABELS,
+            autoSkip: false,
+            color: heartAxis ? DASHBOARD_HR_TICK_COLOR : DASHBOARD_MOVE_TICK_COLOR
           } : {})
         };
+        if (heartAxis || moveAxis) {
+          scale.afterDataLimits = (axis) => {
+            axis._dataMin = axis.min;
+            axis._dataMax = axis.max;
+          };
+          scale.afterBuildTicks = (axis) => applyReadableAxis(axis, {
+            startAtZero: moveAxis,
+            steps: heartAxis ? DASHBOARD_HR_AXIS_STEPS : DASHBOARD_MOVE_AXIS_STEPS,
+            pad: heartAxis ? DASHBOARD_HR_AXIS_PAD : DASHBOARD_MOVE_AXIS_PAD,
+            color: heartAxis ? DASHBOARD_HR_TICK_COLOR : DASHBOARD_MOVE_TICK_COLOR
+          });
+        }
         if (oxygenAxis) {
           scale.grid = {
             ...(scale.grid || {}),
@@ -2366,7 +2422,7 @@ DATA_BODY = r"""
         type: 'line',
         data: { datasets },
         options: chartOptions({
-          hr: { type: 'linear', position: 'left', min: 0, title: { display: true, text: 'BPM' } },
+          hr: { type: 'linear', position: 'left', title: { display: true, text: 'BPM' } },
           spo2: { type: 'linear', position: 'right', min: 70, suggestedMax: 100, title: { display: true, text: 'O2 %' } },
           temp: { type: 'linear', position: 'right', display: false, suggestedMin: 28, suggestedMax: 38, grid: { drawOnChartArea: false } },
           move: { min: 0, display: true, position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'Move' } }
@@ -2384,7 +2440,7 @@ DATA_BODY = r"""
           { ...readingLineDataset('skinTemperature', 'Skin temp °C', 'skin_temperature', SERIES.temp, 'temp', true), hidden: skinTempHidden }
         ] },
         options: chartOptions({
-          hr: { type: 'linear', position: 'left', min: 0, title: { display: true, text: 'BPM' } },
+          hr: { type: 'linear', position: 'left', title: { display: true, text: 'BPM' } },
           temp: { type: 'linear', position: 'right', display: false, suggestedMin: 28, suggestedMax: 38, grid: { drawOnChartArea: false } }
         }, { hideXTicks: false, legend: { position: 'bottom', align: 'start' } })
       });
