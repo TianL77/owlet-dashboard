@@ -198,8 +198,20 @@ def test_handling_rule_flags_nappy_note_and_keeps_unrelated_notes_clear():
     assert quiet is None
     assert feeding is None
     assert bottle is None
-    assert power is not None
-    assert power.rule == SUSPECT_RULE_HANDLING
+    assert power is None
+    wifi = flag_handling_overlap(
+        dip,
+        [{"kind": "Dip note", "at": dip.start_at.isoformat(), "note": "wifi dropped and the base station rebooted"}],
+        matched_notes=[{"note": "wifi dropped and the base station rebooted"}],
+    )
+    picked_up = flag_handling_overlap(
+        dip,
+        [{"kind": "Dip note", "at": dip.start_at.isoformat(), "note": "picked up to settle"}],
+        matched_notes=[{"note": "picked up to settle"}],
+    )
+    assert wifi is None
+    assert picked_up is not None
+    assert picked_up.rule == SUSPECT_RULE_HANDLING
 
 
 def test_flags_never_drop_the_stretch_from_the_report():

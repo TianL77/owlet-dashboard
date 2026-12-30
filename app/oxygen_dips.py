@@ -673,7 +673,6 @@ def build_dip_report(
     ]
     dips = stretches
     events = group_dips_into_events(raw_dips)
-    lowest = min((dip.lowest_oxygen for dip in dips), default=None)
     day_readings = readings
     if day_start is not None and day_end is not None:
         day_readings = [
@@ -707,8 +706,28 @@ def build_dip_report(
             _stretch_assessments(unfiltered_stretches, suspect_assessments)
         ),
     )
-    live_listed = live_second_level_dips(dips)
-    live_lowest = min((dip.lowest_oxygen for dip in live_listed), default=None)
+    from app.oxygen_dip_metrics import build_day_oxygen_metrics
+    from app.oxygen_dip_notes import care_events_for_report_day
+
+    report_events = care_events_for_report_day(
+        care_events or [],
+        day_start=day_start,
+        day_end=day_end,
+        dips=raw_dips,
+    )
+    window_seconds = 0
+    if day_start is not None and day_end is not None:
+        window_seconds = max(0, int((_as_utc(day_end) - _as_utc(day_start)).total_seconds()))
+    day_metrics = build_day_oxygen_metrics(
+        readings=flag_readings,
+        dips=unfiltered_stretches,
+        suspect_keys=suspect_start_keys(
+            _stretch_assessments(unfiltered_stretches, suspect_assessments)
+        ),
+        o2_warn=o2_warn,
+        o2_critical=o2_critical,
+        window_seconds=window_seconds,
+    )
     report = {
         "o2_warn": o2_warn,
         "o2_critical": o2_critical,
@@ -717,7 +736,14 @@ def build_dip_report(
         "raw_dip_count": raw_dip_count,
         "filtered_dip_count": len(dips),
         "min_duration_seconds": min_duration_seconds,
-        "lowest_oxygen": live_lowest if live_lowest is not None else lowest,
+        "lowest_oxygen": day_metrics["lowest_oxygen"],
+        "lowest_oxygen_at": day_metrics["lowest_oxygen_at"],
+        "lowest_oxygen_excluding_suspect": day_metrics["lowest_oxygen_excluding_suspect"],
+        "lowest_oxygen_at_excluding_suspect": day_metrics[
+            "lowest_oxygen_at_excluding_suspect"
+        ],
+        "lowest_excluding_suspect_differs": day_metrics["lowest_excluding_suspect_differs"],
+        "day_metrics": day_metrics,
         "contains_backfill": contains_backfill,
         "events": events,
         "dips": dips,
@@ -726,10 +752,10 @@ def build_dip_report(
         "day_readings": day_readings,
         "movement_artifact_threshold": MOVEMENT_ARTIFACT_THRESHOLD,
         "executive_summary": executive_summary,
-        "care_events": care_events or [],
-        "dip_notes": _matched_dip_notes(dips, care_events or []),
-        "unmatched_notes": _unmatched_dip_notes(dips, care_events or []),
-        "raw_dip_notes": _matched_dip_notes(raw_dips, care_events or []),
+        "care_events": report_events,
+        "dip_notes": _matched_dip_notes(dips, report_events),
+        "unmatched_notes": _unmatched_dip_notes(dips, report_events),
+        "raw_dip_notes": _matched_dip_notes(raw_dips, report_events),
         "suspect_assessments": suspect_assessments,
         "listed_suspect_assessments": listed_assessments,
         "suspect_flags": [item.to_dict() for item in listed_assessments],

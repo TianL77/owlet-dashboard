@@ -123,7 +123,7 @@ async def test_pdf_explicit_date_and_zero_dip_day(bundle):
     text = response.content.decode("latin-1", errors="ignore")
     assert PDF_ZERO_DIP_MESSAGE in text
     assert "Episode summary" not in text
-    assert "estimated 3-hour anchors" in text
+    assert "feed-cycle table is omitted" in text
     bad = bundle["client"].get(PDF_URL, params={"date": "07-01-2026", "tz": "America/New_York"})
     assert bad.status_code == 400
 

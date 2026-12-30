@@ -32,7 +32,11 @@ from app.oxygen_dip_labels import (
     GLOSSARY_CLUSTER_TERM,
     GLOSSARY_INACTIVE_MEANING,
     GLOSSARY_INACTIVE_TERM,
+    LABEL_COVERAGE,
     LABEL_LOWEST_O2,
+    LABEL_LOWEST_O2_EXCLUDING_SUSPECT,
+    LABEL_MONITORED_TIME,
+    seconds_below_critical_label,
     seconds_below_warn_per_hour_label,
     time_below_warn_label,
 )
@@ -421,8 +425,7 @@ def _feed_pattern_sentence(
     feeds_in_day = _feeds_in_window(care_events, day_start, day_end)
     if feed_source == FEED_ANCHOR_SOURCE_ESTIMATED or not feeds_in_day:
         sentences.append(
-            "No feeds were logged for this day, so the feed-cycle table uses estimated "
-            "3-hour anchors rather than care-log feeds."
+            "No feeds were logged for this day, so the feed-cycle table is omitted."
         )
         return sentences
     clocks = [format_clock(feed, tz) for feed in feeds_in_day]
@@ -568,10 +571,20 @@ def _glance_metrics(
     summary_report: bool,
     min_duration: int,
     raw_count: int,
+    tz: tzinfo,
 ) -> tuple[list[dict[str, str]], list[str]]:
-    lowest = report.get("lowest_oxygen")
-    if lowest is None:
-        lowest = as_is.get("lowest_oxygen")
+    from app.oxygen_dip_metrics import format_lowest_o2_value, parse_metric_time
+
+    metrics_payload = report.get("day_metrics") or {}
+    summary = report.get("executive_summary") or {}
+    lowest = metrics_payload.get("lowest_oxygen", report.get("lowest_oxygen"))
+    lowest_at = parse_metric_time(
+        metrics_payload.get("lowest_oxygen_at") or report.get("lowest_oxygen_at")
+    )
+    excluding_lowest = metrics_payload.get("lowest_oxygen_excluding_suspect")
+    excluding_at = parse_metric_time(
+        metrics_payload.get("lowest_oxygen_at_excluding_suspect")
+    )
     longest_credible = excluding.get("longest_stretch_label") or excluding.get(
         "longest_stretch_seconds"
     )
@@ -587,13 +600,35 @@ def _glance_metrics(
                 f"{listed_count} total / {suspect_count} suspect / {credible_count} credible"
             ),
         },
-        {"label": LABEL_LOWEST_O2, "value": _fmt_o2_one(None if lowest is None else float(lowest))},
+        {
+            "label": LABEL_LOWEST_O2,
+            "value": format_lowest_o2_value(
+                None if lowest is None else float(lowest), lowest_at, tz
+            ),
+        },
         {
             "label": time_below_warn_label(int(report.get("o2_warn") or 90)),
             "value": (
-                f"{_fmt_seconds_short(as_is.get('seconds_below_warn'))} recorded / "
-                f"{_fmt_seconds_short(excluding.get('seconds_below_warn'))} excluding suspect"
+                f"{_fmt_seconds_short(summary.get('seconds_below_warn'))} recorded / "
+                f"{_fmt_seconds_short(summary.get('seconds_below_warn_excluding_suspect'))} excluding suspect"
             ),
+        },
+        {
+            "label": seconds_below_critical_label(int(report.get("o2_critical") or 86)),
+            "value": (
+                f"{_fmt_seconds_short(summary.get('seconds_below_critical'))} recorded / "
+                f"{_fmt_seconds_short(summary.get('seconds_below_critical_excluding_suspect'))} excluding suspect"
+            ),
+        },
+        {
+            "label": LABEL_MONITORED_TIME,
+            "value": (
+                f"{float(summary.get('monitored_minutes') or 0):.1f} min"
+            ),
+        },
+        {
+            "label": LABEL_COVERAGE,
+            "value": f"{float(metrics_payload.get('coverage_percent') or 0):.1f}%",
         },
         {
             "label": "Longest credible stretch",
@@ -623,7 +658,7 @@ def _glance_metrics(
         metrics.append(
             {
                 "label": "Post-feed low O2",
-                "value": "no logged feeds; estimated anchors",
+                "value": "no logged feeds; feed-cycle table omitted",
             }
         )
     elif top is not None:
@@ -645,6 +680,18 @@ def _glance_metrics(
                     f"{int(report.get('o2_warn') or 90)}% per hour); {coverage}"
                 ),
             }
+        )
+    if metrics_payload.get("lowest_excluding_suspect_differs"):
+        metrics.insert(
+            2,
+            {
+                "label": LABEL_LOWEST_O2_EXCLUDING_SUSPECT,
+                "value": format_lowest_o2_value(
+                    None if excluding_lowest is None else float(excluding_lowest),
+                    excluding_at,
+                    tz,
+                ),
+            },
         )
     lines = [f"{row['label']}: {row['value']}" for row in metrics]
     if summary_report:
@@ -915,6 +962,7 @@ def build_key_findings(
         summary_report=summary_report,
         min_duration=min_duration,
         raw_count=raw_count,
+        tz=tz,
     )
     credible_events, overflow = _credible_event_rows(
         listed=listed,

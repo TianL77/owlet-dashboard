@@ -70,10 +70,14 @@ HANDLING_NOTE_KEYWORDS = (
     "handled",
     "charging",
     "charger",
-    "electricity",
-    "power cut",
-    "power came",
     "unplugged",
+    "took off",
+    "taken off",
+    "removed the sock",
+    "adjusted the sock",
+    "moved him",
+    "moved her",
+    "moved the baby",
 )
 FEED_CONTEXT_NOTE_KEYWORDS = (
     "feed",

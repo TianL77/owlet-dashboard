@@ -338,9 +338,17 @@ def format_feed_before_label(
     feed_at = parse_note_time(feed.get("at"))
     if feed_at is None:
         return FEED_BEFORE_NONE
-    window = format_feed_window_label(feed, tz) or FEED_BEFORE_NONE
-    minutes = int((_as_utc(moment) - feed_at).total_seconds() // 60)
-    return f"{window}, {minutes} min earlier"
+    window_label = format_feed_window_label(feed, tz) or FEED_BEFORE_NONE
+    from app.feed_window import resolve_feed_window
+
+    resolved = resolve_feed_window(feed)
+    anchor = feed_at
+    if resolved is not None and resolved.end_at is not None and not resolved.end_estimated:
+        anchor = resolved.end_at
+    if _as_utc(moment) < _as_utc(anchor):
+        return f"{window_label}, during this feed"
+    minutes = int((_as_utc(moment) - _as_utc(anchor)).total_seconds() // 60)
+    return f"{window_label}, {minutes} min earlier"
 
 
 def format_related_note(note: dict[str, Any], tz) -> str:
@@ -348,6 +356,8 @@ def format_related_note(note: dict[str, Any], tz) -> str:
 
     stamp = parse_note_time(note.get("at"))
     clock = format_clock(stamp, tz) if stamp is not None else ""
+    if stamp is not None and note.get("overnight_context"):
+        clock = stamp.astimezone(tz).strftime("%Y-%m-%d %H:%M:%S")
     text = str(note.get("note") or "").strip()
     offset = str(note.get("offset_label") or "").strip()
     bits = [part for part in (clock, text, offset) if part]
@@ -357,16 +367,17 @@ def format_related_note(note: dict[str, Any], tz) -> str:
 def notes_payload(notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     payload: list[dict[str, Any]] = []
     for note in notes:
-        payload.append(
-            {
-                "id": note.get("id"),
-                "at": note.get("at"),
-                "kind": note.get("kind"),
-                "note": note.get("note") or "",
-                "dip_start_at": note.get("dip_start_at"),
-                "dip_end_at": note.get("dip_end_at"),
-            }
-        )
+        item = {
+            "id": note.get("id"),
+            "at": note.get("at"),
+            "kind": note.get("kind"),
+            "note": note.get("note") or "",
+            "dip_start_at": note.get("dip_start_at"),
+            "dip_end_at": note.get("dip_end_at"),
+        }
+        if note.get("overnight_context"):
+            item["overnight_context"] = True
+        payload.append(item)
     return payload
 
 

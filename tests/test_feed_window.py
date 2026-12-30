@@ -224,7 +224,7 @@ def test_nearby_feed_label_uses_the_logged_window():
         }],
         TZ,
     )
-    assert label == "Feed 03:03-03:15 (12 min), 40 min earlier"
+    assert label == "Feed 03:03-03:15 (12 min), 28 min earlier"
 
 
 def test_pdf_lists_feed_window_and_plain_count_labels():
