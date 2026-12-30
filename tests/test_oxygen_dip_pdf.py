@@ -8,6 +8,7 @@ from app.auth_store import AuthStore
 from app.main import create_app
 from app.models import HISTORY_SOURCE, OwletReading, normalize_reading
 from app.owlet_history import HistoryMinute
+from app.oxygen_dip_labels import DAILY_GRAPHS_PER_PAGE
 from app.oxygen_dip_report import (
     PDF_BACKFILL_NOTICE,
     PDF_INTERVAL_VALUES_CAPTION,
@@ -23,6 +24,38 @@ from tests.conftest import make_user
 from tests.conftest import test_settings as make_settings
 
 PDF_URL = "/api/reports/oxygen-dips.pdf"
+GRAPH_CAPTION_MARKER = "min window"
+GRAPH_STATS_MARKER = "peak movement"
+GRAPH_LEGEND_MARKER = "Heart rate"
+
+
+def _pdf_page_texts(pdf: bytes) -> list[str]:
+    decoded = pdf.decode("latin-1", errors="ignore")
+    pages: list[str] = []
+    for chunk in decoded.split("/Type /Page")[1:]:
+        if chunk.lstrip().startswith("s"):
+            continue
+        pages.append(chunk)
+    return pages
+
+
+def _reading(
+    start: datetime,
+    offset_seconds: int,
+    *,
+    oxygen: float,
+    heart_rate: float = 140,
+    movement: float = 2,
+    sleep_state: str = "8",
+) -> OwletReading:
+    return OwletReading(
+        device_serial="SOCK1",
+        recorded_at=start + timedelta(seconds=offset_seconds),
+        heart_rate=heart_rate,
+        oxygen_saturation=oxygen,
+        movement=movement,
+        sleep_state=sleep_state,
+    )
 
 
 async def _insert_series(store, account_id, start: datetime, samples: list[tuple[int, float, float]], **extra):
@@ -425,3 +458,50 @@ async def test_summary_pdf_excludes_imported_averages_from_duration_filter(bundl
     full_text = full.content.decode("latin-1", errors="ignore")
     assert "Imported Owlet history" in full_text
     assert "Imported Owlet 10-minute average rows" in full_text
+
+
+def test_daily_graph_blocks_stay_together_on_one_page():
+    start = datetime(2026, 7, 2, 6, 0, tzinfo=UTC)
+    rows: list[OwletReading] = []
+    offset = 0
+    episode_count = 12
+    dip_seconds = 40
+    gap_seconds = 140
+    for _ in range(episode_count):
+        for _lead in range(gap_seconds // 5):
+            rows.append(_reading(start, offset, oxygen=97))
+            offset += 5
+        for _step in range(dip_seconds // 5):
+            rows.append(_reading(start, offset, oxygen=84, heart_rate=142))
+            offset += 5
+        rows.append(_reading(start, offset, oxygen=96))
+        offset += 5
+    rows.append(_reading(start, offset, oxygen=97))
+    report = build_dip_report(rows, o2_warn=90, o2_critical=86, tz=ZoneInfo("America/New_York"))
+    pdf = render_oxygen_dip_pdf(report, day_iso="2026-07-02", tz=ZoneInfo("America/New_York"))
+    pages = _pdf_page_texts(pdf)
+    assert pages
+    graph_pages = 0
+    graphs_on_fullest_page = 0
+    for page in pages:
+        has_caption = GRAPH_CAPTION_MARKER in page
+        has_stats = GRAPH_STATS_MARKER in page
+        has_legend = GRAPH_LEGEND_MARKER in page
+        has_header = "Episode " in page
+        if has_caption or has_stats or has_legend:
+            graph_pages += 1
+            assert has_header
+            assert has_caption
+            assert has_stats
+            assert has_legend
+            graphs_on_fullest_page = max(graphs_on_fullest_page, page.count("Episode "))
+        if has_header:
+            assert has_caption
+            assert has_stats
+            assert has_legend
+    assert graph_pages >= 2
+    assert graphs_on_fullest_page >= DAILY_GRAPHS_PER_PAGE
+    full_text = pdf.decode("latin-1", errors="ignore")
+    assert "tables below" not in full_text
+    assert "Appendix: All raw dips" not in full_text
+    assert "Episode summary" not in full_text

@@ -58,6 +58,7 @@ FINDINGS_DETAIL_TITLE = "Findings detail"
 GLOSSARY_TITLE = "Glossary"
 FINDINGS_MAX_CREDIBLE_EVENTS = 3
 FINDINGS_GLANCE_MAX_CREDIBLE_EVENTS = 8
+FINDINGS_CREDIBLE_OVERFLOW = "+{remaining} more credible dips"
 FINDINGS_FEW_FEEDS_COUNT = 3
 FINDINGS_PARTIAL_FEED_COVERAGE_FRACTION = 0.50
 FINDINGS_CLUSTER_RATIO = 1.25
@@ -699,7 +700,7 @@ def _credible_event_rows(
     overflow = ""
     remaining = len(credible) - len(shown)
     if remaining > 0:
-        overflow = f"+{remaining} more credible dips in the tables below"
+        overflow = FINDINGS_CREDIBLE_OVERFLOW.format(remaining=remaining)
     return rows, overflow
 
 

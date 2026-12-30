@@ -4,7 +4,9 @@ from zoneinfo import ZoneInfo
 from app.models import OwletReading
 from app.oxygen_dip_findings import (
     CREDIBLE_EVENTS_TITLE,
+    FINDINGS_CREDIBLE_OVERFLOW,
     FINDINGS_DETAIL_TITLE,
+    FINDINGS_GLANCE_MAX_CREDIBLE_EVENTS,
     FINDINGS_LAST_FEED_BEFORE_PREFIX,
     FINDINGS_NO_FEED_BEFORE,
     GLANCE_TITLE,
@@ -312,3 +314,53 @@ def test_pdf_page_one_includes_findings_glossary_and_suspect_tag():
     assert "not a medical monitor" in text
     assert "Sleep state" in text
     assert "Long dips" in text
+
+
+def _many_credible_dip_rows(count: int) -> list[OwletReading]:
+    dip_seconds = 40
+    gap_seconds = 140
+    rows: list[OwletReading] = []
+    offset = 0
+    for _ in range(count):
+        for _lead in range(gap_seconds // 5):
+            rows.append(_reading(offset, oxygen=97, sleep_state="8"))
+            offset += 5
+        for _step in range(dip_seconds // 5):
+            rows.append(
+                _reading(
+                    offset,
+                    oxygen=84,
+                    heart_rate=142,
+                    movement=2,
+                    sleep_state="8",
+                )
+            )
+            offset += 5
+        rows.append(_reading(offset, oxygen=96, sleep_state="8"))
+        offset += 5
+    rows.append(_reading(offset, oxygen=97, sleep_state="8"))
+    return rows
+
+
+def test_credible_overflow_counts_remaining_dips_without_removed_tables():
+    listed_count = FINDINGS_GLANCE_MAX_CREDIBLE_EVENTS + 4
+    report = build_dip_report(
+        _many_credible_dip_rows(listed_count),
+        o2_warn=90,
+        o2_critical=86,
+        care_events=[],
+        tz=TZ,
+    )
+    findings = report["key_findings"]
+    remaining = listed_count - FINDINGS_GLANCE_MAX_CREDIBLE_EVENTS
+    expected = FINDINGS_CREDIBLE_OVERFLOW.format(remaining=remaining)
+    assert findings["credible_overflow"] == expected
+    text = findings_plain_text(findings)
+    pdf = render_oxygen_dip_pdf(report, day_iso="2026-07-02", tz=TZ)
+    pdf_text = pdf.decode("latin-1", errors="ignore")
+    assert expected in text
+    assert expected in pdf_text
+    assert "tables below" not in text
+    assert "tables below" not in pdf_text
+    assert "Episode summary" not in pdf_text
+    assert "Appendix" not in pdf_text
