@@ -1763,8 +1763,8 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
               end = resolved.dip_end_at;
             } else {
               at = dip.minAt || dip.start;
-              start = dip.start.toISOString();
-              end = new Date(bucketEnd).toISOString();
+              start = '';
+              end = '';
             }
           }
           const atIso = at.toISOString();
@@ -1816,6 +1816,16 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
           dip_start_at: form.getAttribute('data-dip-start') || null,
           dip_end_at: form.getAttribute('data-dip-end') || null
         };
+        if (payload.dip_start_at && payload.dip_end_at) {
+          const noteMs = Date.parse(payload.at);
+          const startMs = Date.parse(payload.dip_start_at);
+          const endMs = Date.parse(payload.dip_end_at);
+          const distance = noteMs < startMs ? startMs - noteMs : (noteMs > endMs ? noteMs - endMs : 0);
+          if (distance > 120000) {
+            payload.dip_start_at = null;
+            payload.dip_end_at = null;
+          }
+        }
         const response = id
           ? await window.owletFetch('/api/events/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: text, at: payload.at, dip_start_at: payload.dip_start_at, dip_end_at: payload.dip_end_at }) })
           : await window.owletFetch('/api/events', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });

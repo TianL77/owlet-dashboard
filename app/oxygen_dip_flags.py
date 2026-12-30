@@ -65,14 +65,25 @@ HANDLING_NOTE_KEYWORDS = (
     "pick up",
     "picking him",
     "picking her",
-    "burp",
-    "burping",
-    "feeding",
-    "feed",
-    "bottle",
-    "nursing",
     "handling",
     "handled",
+    "charging",
+    "charger",
+    "electricity",
+    "power cut",
+    "power came",
+    "unplugged",
+)
+FEED_CONTEXT_NOTE_KEYWORDS = (
+    "feed",
+    "feeding",
+    "bottle",
+    "nursing",
+    "burp",
+    "burping",
+    "spit up",
+    "spit-up",
+    "spitup",
 )
 
 SUSPECT_RULE_FROZEN = "frozen"
@@ -291,9 +302,20 @@ def flag_implausible_hr_jump(samples: list[OwletReading]) -> SuspectFlag | None:
     return None
 
 
+def note_indicates_feed_context(text: str) -> bool:
+    lowered = str(text or "").strip().lower()
+    if not lowered:
+        return False
+    return any(keyword in lowered for keyword in FEED_CONTEXT_NOTE_KEYWORDS)
+
+
 def note_indicates_handling(text: str) -> bool:
     lowered = str(text or "").strip().lower()
     if not lowered:
+        return False
+    if note_indicates_feed_context(lowered) and not any(
+        keyword in lowered for keyword in HANDLING_NOTE_KEYWORDS
+    ):
         return False
     return any(keyword in lowered for keyword in HANDLING_NOTE_KEYWORDS)
 
@@ -311,8 +333,10 @@ def _handling_events(care_events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     handling: list[dict[str, Any]] = []
     for event in care_events:
         kind = str(event.get("kind") or "")
+        if kind == CARE_EVENT_FEED_KIND:
+            continue
         text = _event_text(event)
-        if kind == CARE_EVENT_FEED_KIND or note_indicates_handling(text):
+        if note_indicates_handling(text):
             handling.append(event)
         elif kind == CARE_EVENT_DIP_NOTE_KIND and note_indicates_handling(str(event.get("note") or "")):
             handling.append(event)

@@ -7,17 +7,19 @@ writes O2 rather than the O₂ glyph.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta, tzinfo
+from datetime import UTC, datetime, tzinfo
 from typing import Any
 
 from fpdf import FPDF
 from fpdf.enums import XPos, YPos
 
-from app.analytics import MOVEMENT_AWAKE_THRESHOLD
 from app.dip_notes import (
     PDF_NOTE_PREFIX,
-    PDF_UNMATCHED_NOTES_TITLE,
+    format_feed_before_label,
     format_note_text,
+    format_related_note,
+    parse_note_time,
+    relate_notes_to_windows,
 )
 from app.feed_units import (
     PDF_FEED_AMOUNT_HEADER,
@@ -29,7 +31,6 @@ from app.feed_units import (
 from app.models import OwletReading
 from app.oxygen_dip_findings import (
     CREDIBLE_EVENTS_TITLE,
-    FINDINGS_DETAIL_TITLE,
     GLANCE_TITLE,
     GLOSSARY_TITLE,
     KEY_FINDINGS_TITLE,
@@ -40,13 +41,52 @@ from app.oxygen_dip_flags import (
     PDF_SUSPECT_KEPT_NOTE,
     assessment_for_dip,
 )
+from app.oxygen_dip_labels import (
+    COMPACT_CHART_HEIGHT_MM,
+    COMPACT_GRAPH_BLOCK_MM,
+    COMPACT_LABEL_MIN_GAP_MM,
+    DAILY_GRAPHS_PER_PAGE,
+    GRAPH_SECTION_MIN_SPACE_MM,
+    LABEL_AFTER_FEED,
+    LABEL_DIP_COUNT,
+    LABEL_DURATION,
+    LABEL_FEED,
+    LABEL_HEART_RATE_AT_LOWEST,
+    LABEL_LONGEST,
+    LABEL_LOWEST_O2,
+    LABEL_MINUTES_MONITORED,
+    LABEL_NEARBY_CARE,
+    LABEL_NOTE,
+    LABEL_PERCENT_TIME,
+    LABEL_SLEEP_STATE,
+    LABEL_START,
+    LABEL_STATE,
+    LABEL_STATUS,
+    LABEL_STRETCHES,
+    LABEL_TIME,
+    LABEL_TIME_SINCE_PREVIOUS_DIP,
+    LABEL_TIME_TO_RECOVER,
+    NOTABLE_EPISODE_MIN_SECONDS,
+    PDF_APPENDIX_TITLE,
+    PDF_EPISODE_TABLE_TITLE,
+    PDF_GRAPH_LEGEND,
+    PDF_GRAPH_SECTION_TITLE,
+    PDF_LONG_DIP_TABLE_TITLE,
+    PDF_RAW_DIP_APPENDIX_TITLE,
+    SUMMARY_GRAPHS_PER_PAGE,
+    seconds_below_critical_label,
+    seconds_below_warn_label,
+    seconds_below_warn_per_hour_label,
+    time_below_critical_label,
+    time_below_warn_label,
+)
+from app.oxygen_dip_summary import group_stretches_into_episodes
 from app.oxygen_dips import (
     BACKFILL_AVERAGE_WINDOW_SECONDS,
     CARE_EVENT_FEED_KIND,
     DIP_TRACE_PAD_SECONDS,
     MOVEMENT_ARTIFACT_THRESHOLD,
     SUMMARY_MIN_DURATION_SECONDS,
-    OxygenDipEvent,
     RawOxygenDip,
     dip_trace_window,
     format_clock,
@@ -109,7 +149,10 @@ PDF_DISCLAIMER = (
 PDF_GLANCE_FILL = (245, 242, 236)
 PDF_GLANCE_LABEL_WIDTH_MM = 52
 PDF_GLANCE_VALUE_WIDTH_MM = 134
-PDF_CREDIBLE_WIDTHS = (24, 16, 18, 52, 76)
+PDF_CREDIBLE_WIDTHS = (22, 16, 16, 36, 48, 48)
+PDF_LONG_DIP_WIDTHS = (22, 16, 16, 32, 28, 72)
+PDF_EPISODE_WIDTHS = (22, 14, 22, 16, 32, 80)
+PDF_RAW_APPENDIX_WIDTHS = (20, 18, 14, 16, 18, 22, 22, 56)
 PDF_FEED_TABLE_WIDTHS = (22, 38, 18, 24, 28, 56)
 PDF_FINDINGS_FONT_SIZE = 8
 PDF_FINDINGS_LINE_MM = 3.8
@@ -187,9 +230,11 @@ def _status_label(dip: RawOxygenDip) -> str:
 def _hr_context(dip: RawOxygenDip) -> str:
     parts: list[str] = []
     if dip.heart_rate_at_lowest is not None:
-        parts.append(f"{int(round(dip.heart_rate_at_lowest))}@low")
+        parts.append(f"{int(round(dip.heart_rate_at_lowest))} bpm")
     if dip.min_heart_rate is not None and dip.max_heart_rate is not None:
-        parts.append(f"{int(round(dip.min_heart_rate))}-{int(round(dip.max_heart_rate))}")
+        parts.append(
+            f"{int(round(dip.min_heart_rate))}-{int(round(dip.max_heart_rate))}"
+        )
     return " ".join(parts) if parts else "-"
 
 
@@ -197,15 +242,15 @@ def _movement_context(dip: RawOxygenDip) -> str:
     if dip.peak_movement is None:
         peak = "-"
     else:
-        peak = f"pk {dip.peak_movement:.0f}"
+        peak = f"peak {dip.peak_movement:.0f}"
         if dip.elevated_movement_seconds:
-            peak = f"{peak} mv {dip.elevated_movement_seconds}s"
+            peak = f"{peak}, {dip.elevated_movement_seconds}s elevated"
         elif dip.movement_elevated:
-            peak = f"{peak} elev>={MOVEMENT_AWAKE_THRESHOLD}"
+            peak = f"{peak}, elevated"
         else:
-            peak = f"{peak} quiet"
+            peak = f"{peak}, quiet"
     if dip.ended_at_motion:
-        return f"{peak} end-motion"
+        return f"{peak}, ended at motion"
     return peak
 
 
@@ -581,6 +626,8 @@ def draw_dip_overlay_chart(
     movement_source: str,
     o2_warn: int,
     o2_critical: int,
+    compact: bool = False,
+    show_legend: bool = True,
 ) -> tuple[datetime, datetime]:
     """Draw one compact overlay of O2, HR, and movement for a single raw dip."""
     start, end = dip_trace_window(dip)
@@ -589,16 +636,17 @@ def draw_dip_overlay_chart(
         for row in readings
         if start <= _aware(row.recorded_at) <= end and not is_offline_reading(row)
     ]
-    pdf.set_font("Helvetica", size=7.5)
-    pdf.set_text_color(50, 50, 50)
-    pdf.multi_cell(
-        0,
-        4,
-        f"Trace window {format_clock(start, tz)} - {format_clock(end, tz)}  "
-        f"({DIP_TRACE_PAD_SECONDS}s before start to {DIP_TRACE_PAD_SECONDS}s after close)",
-        new_x=XPos.LMARGIN,
-        new_y=YPos.NEXT,
-    )
+    if not compact:
+        pdf.set_font("Helvetica", size=7.5)
+        pdf.set_text_color(50, 50, 50)
+        pdf.multi_cell(
+            0,
+            4,
+            f"Trace window {format_clock(start, tz)} - {format_clock(end, tz)}  "
+            f"({DIP_TRACE_PAD_SECONDS}s before start to {DIP_TRACE_PAD_SECONDS}s after close)",
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
     if len(window) < 2:
         pdf.set_text_color(90, 90, 90)
         pdf.cell(0, 5, "Not enough readings to draw this dip overlay.", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -623,27 +671,42 @@ def draw_dip_overlay_chart(
     width = PDF_TRACE_WIDTH_MM - PDF_AXIS_LEFT_GUTTER_MM - PDF_AXIS_RIGHT_GUTTER_MM
     t0 = start.timestamp()
     t1 = max(end.timestamp(), t0 + 1)
-    label_indexes = thin_overlay_label_indexes(
-        choose_overlay_label_indexes(len(samples), nadir_index),
-        [float(sample["t"]) for sample in samples],
-        t0=t0,
-        t1=t1,
-        width_mm=width,
-        nadir_index=nadir_index,
-    )
+    span = max(t1 - t0, 1)
+
+    def x_of(stamp: float) -> float:
+        return left + ((stamp - t0) / span) * width
+
+    if compact:
+        label_indexes = [0]
+        if nadir_index is not None and nadir_index not in (0, len(samples) - 1):
+            nadir_x = x_of(float(samples[nadir_index]["t"]))
+            start_x = x_of(float(samples[0]["t"]))
+            end_x = x_of(float(samples[-1]["t"]))
+            if (
+                abs(nadir_x - start_x) >= COMPACT_LABEL_MIN_GAP_MM
+                and abs(nadir_x - end_x) >= COMPACT_LABEL_MIN_GAP_MM
+            ):
+                label_indexes.append(nadir_index)
+        if len(samples) > 1:
+            label_indexes.append(len(samples) - 1)
+        label_indexes = sorted(set(label_indexes))
+    else:
+        label_indexes = thin_overlay_label_indexes(
+            choose_overlay_label_indexes(len(samples), nadir_index),
+            [float(sample["t"]) for sample in samples],
+            t0=t0,
+            t1=t1,
+            width_mm=width,
+            nadir_index=nadir_index,
+        )
     top = pdf.get_y()
-    height = PDF_DIP_CHART_HEIGHT_MM
+    height = COMPACT_CHART_HEIGHT_MM if compact else PDF_DIP_CHART_HEIGHT_MM
     pdf.set_draw_color(210, 210, 210)
     pdf.set_fill_color(252, 250, 246)
     pdf.rect(left, top, width, height, style="DF")
     _draw_sleep_state_bands(
         pdf, samples, t0=t0, t1=t1, left=left, width=width, top=top, height=height
     )
-
-    span = max(t1 - t0, 1)
-
-    def x_of(stamp: float) -> float:
-        return left + ((stamp - t0) / span) * width
 
     pdf.set_draw_color(*PDF_GRID_COLOR)
     pdf.set_line_width(0.15)
@@ -756,60 +819,66 @@ def draw_dip_overlay_chart(
         pdf.text(text_x, tick_y + 3.2, label)
     pdf.set_y(tick_y + 4.6)
 
-    pdf.set_font("Helvetica", size=6.5)
-    pdf.set_text_color(70, 70, 70)
-    pdf.cell(0, 3.4, PDF_INTERVAL_VALUES_CAPTION, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-    strip_top = pdf.get_y()
-    value_rows = (
-        ("O2", PDF_O2_COLOR, [_format_overlay_o2(samples[index]["o2"]) for index in label_indexes]),
-        ("HR", PDF_HR_COLOR, [_format_overlay_int(samples[index]["hr"]) for index in label_indexes]),
-        ("Mv", PDF_MOVE_COLOR, [_format_overlay_int(samples[index]["mv"]) for index in label_indexes]),
+    if not compact:
+        pdf.set_font("Helvetica", size=6.5)
+        pdf.set_text_color(70, 70, 70)
+        pdf.cell(0, 3.4, PDF_INTERVAL_VALUES_CAPTION, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        strip_top = pdf.get_y()
+        value_rows = (
+            ("O2", PDF_O2_COLOR, [_format_overlay_o2(samples[index]["o2"]) for index in label_indexes]),
+            ("HR", PDF_HR_COLOR, [_format_overlay_int(samples[index]["hr"]) for index in label_indexes]),
+            ("Mv", PDF_MOVE_COLOR, [_format_overlay_int(samples[index]["mv"]) for index in label_indexes]),
+        )
+        for row_offset, (row_label, color, values) in enumerate(value_rows):
+            row_y = strip_top + row_offset * PDF_VALUE_STRIP_ROW_MM
+            pdf.set_text_color(*color)
+            pdf.text(pdf.l_margin, row_y + 2.6, row_label)
+            for x, value in zip(labeled_xs, values, strict=True):
+                text_width = pdf.get_string_width(value)
+                text_x = min(max(x - text_width / 2, left), left + width - text_width)
+                pdf.text(text_x, row_y + 2.6, value)
+        pdf.set_y(strip_top + PDF_VALUE_STRIP_ROW_MM * len(value_rows) + 0.6)
+
+    if show_legend:
+        pdf.set_font("Helvetica", size=7)
+        pdf.set_text_color(*PDF_O2_COLOR)
+        pdf.cell(38, 4, "O2 % (left)")
+        pdf.set_text_color(*PDF_HR_COLOR)
+        pdf.cell(40, 4, "Heart rate (right)")
+        pdf.set_text_color(*PDF_MOVE_COLOR)
+        move_lo = min(mv_vals) if mv_vals else 0
+        move_hi = max(mv_vals) if mv_vals else 0
+        pdf.cell(58, 4, f"Movement {movement_source} {move_lo:.0f}-{move_hi:.0f}")
+        pdf.set_text_color(*PDF_WARN_COLOR)
+        pdf.cell(32, 4, f"warning {o2_warn}%")
+        pdf.set_text_color(*PDF_CRITICAL_COLOR)
+        pdf.cell(32, 4, f"critical {o2_critical}%")
+        pdf.set_text_color(*PDF_MOVE_COLOR)
+        pdf.cell(0, 4, f"movement {MOVEMENT_ARTIFACT_THRESHOLD}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+        pdf.set_font("Helvetica", size=6.5)
+        pdf.set_text_color(70, 70, 70)
+        pdf.cell(18, 4, "Sleep:")
+        for state, label in PDF_SLEEP_LEGEND:
+            pdf.set_fill_color(*PDF_SLEEP_BAND_COLORS[state])
+            pdf.rect(pdf.get_x(), pdf.get_y() + 0.7, 3.2, 2.6, style="F")
+            pdf.set_x(pdf.get_x() + 4)
+            pdf.cell(pdf.get_string_width(label) + 4, 4, label)
+        pdf.ln(4)
+
+    lowest = (
+        f"lowest O2 {dip.lowest_oxygen:.1f}% at {format_clock(dip.lowest_oxygen_at, tz)}"
     )
-    for row_offset, (row_label, color, values) in enumerate(value_rows):
-        row_y = strip_top + row_offset * PDF_VALUE_STRIP_ROW_MM
-        pdf.set_text_color(*color)
-        pdf.text(pdf.l_margin, row_y + 2.6, row_label)
-        for x, value in zip(labeled_xs, values, strict=True):
-            text_width = pdf.get_string_width(value)
-            text_x = min(max(x - text_width / 2, left), left + width - text_width)
-            pdf.text(text_x, row_y + 2.6, value)
-    pdf.set_y(strip_top + PDF_VALUE_STRIP_ROW_MM * len(value_rows) + 0.6)
-
-    pdf.set_font("Helvetica", size=7)
-    pdf.set_text_color(*PDF_O2_COLOR)
-    pdf.cell(38, 4, "O2 % (left)")
-    pdf.set_text_color(*PDF_HR_COLOR)
-    pdf.cell(40, 4, "HR bpm (right)")
-    pdf.set_text_color(*PDF_MOVE_COLOR)
-    move_lo = min(mv_vals) if mv_vals else 0
-    move_hi = max(mv_vals) if mv_vals else 0
-    pdf.cell(58, 4, f"Movement {movement_source} {move_lo:.0f}-{move_hi:.0f}")
-    pdf.set_text_color(*PDF_WARN_COLOR)
-    pdf.cell(28, 4, f"warn {o2_warn}%")
-    pdf.set_text_color(*PDF_CRITICAL_COLOR)
-    pdf.cell(22, 4, f"crit {o2_critical}%")
-    pdf.set_text_color(*PDF_MOVE_COLOR)
-    pdf.cell(0, 4, f"motion {MOVEMENT_ARTIFACT_THRESHOLD}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-
-    pdf.set_font("Helvetica", size=6.5)
-    pdf.set_text_color(70, 70, 70)
-    pdf.cell(18, 4, "Sleep:")
-    for state, label in PDF_SLEEP_LEGEND:
-        pdf.set_fill_color(*PDF_SLEEP_BAND_COLORS[state])
-        pdf.rect(pdf.get_x(), pdf.get_y() + 0.7, 3.2, 2.6, style="F")
-        pdf.set_x(pdf.get_x() + 4)
-        pdf.cell(pdf.get_string_width(label) + 4, 4, label)
-    pdf.ln(4)
-
-    nadir = f"nadir {dip.lowest_oxygen:.1f}% at {format_clock(dip.lowest_oxygen_at, tz)}"
     hr_note = (
-        f"HR {int(round(dip.heart_rate_at_lowest))} bpm at nadir"
+        f"heart rate {int(round(dip.heart_rate_at_lowest))} bpm at lowest O2"
         if dip.heart_rate_at_lowest is not None
-        else "HR -"
+        else "heart rate -"
     )
-    move_note = "movement -" if dip.peak_movement is None else f"peak movement {dip.peak_movement:.0f}"
+    move_note = (
+        "movement -" if dip.peak_movement is None else f"peak movement {dip.peak_movement:.0f}"
+    )
     pdf.set_text_color(40, 40, 40)
-    pdf.cell(0, 4, f"{nadir}   {hr_note}   {move_note}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.cell(0, 4, f"{lowest}   {hr_note}   {move_note}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     return start, end
 
 
@@ -824,12 +893,17 @@ def _dip_summary_line(dip: RawOxygenDip, tz: tzinfo, o2_warn: int) -> str:
         start += "*"
     motion_note = "  motion-trimmed" if dip.ended_at_motion else ""
     recovery_note = (
-        f"  recov {dip.recovery_seconds}s" if dip.recovery_seconds is not None else ""
+        f"  {LABEL_TIME_TO_RECOVER.lower()} {dip.recovery_seconds}s"
+        if dip.recovery_seconds is not None
+        else ""
     )
     return (
         f"{start}  recovered {recovery}  {dip.duration_seconds}s under {o2_warn}%  "
-        f"low {dip.lowest_oxygen:.1f}%  <{dip.seconds_below_critical}s crit  "
-        f"{_hr_context(dip)}  gap {_gap_text(dip)}  {_movement_context(dip)}  "
+        f"lowest {dip.lowest_oxygen:.1f}%  "
+        f"{dip.seconds_below_critical}s below critical  "
+        f"{LABEL_HEART_RATE_AT_LOWEST.lower()} {_hr_context(dip)}  "
+        f"{LABEL_TIME_SINCE_PREVIOUS_DIP.lower()} {_gap_text(dip)}  "
+        f"{_movement_context(dip)}  "
         f"{_sleep_context(dip)}{recovery_note}{motion_note}"
     )
 
@@ -934,7 +1008,7 @@ def _draw_unmatched_notes(pdf: _DipReportPDF, report: dict[str, Any], tz: tzinfo
     pdf.ln(2)
     pdf.set_font("Helvetica", "B", 10)
     pdf.set_text_color(20, 20, 20)
-    pdf.cell(0, 6, PDF_UNMATCHED_NOTES_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.cell(0, 6, "Other care notes", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     for note in unmatched:
         clock = ""
         stamp = note.get("at")
@@ -994,12 +1068,24 @@ def _draw_wrapped_table(
     notes: list[str] | None = None,
 ) -> None:
     def draw_header() -> None:
-        pdf.set_font("Helvetica", "B", 8)
+        pdf.set_font("Helvetica", "B", 7)
         pdf.set_fill_color(240, 236, 228)
         pdf.set_text_color(20, 20, 20)
-        for header, width in zip(headers, widths, strict=True):
-            pdf.cell(width, PDF_TABLE_HEADER_HEIGHT_MM, header, border=1, fill=True)
-        pdf.ln()
+        wrapped_headers = [
+            _wrap_cell_lines(pdf, header, width) for header, width in zip(headers, widths, strict=True)
+        ]
+        header_lines = max((len(lines) for lines in wrapped_headers), default=1)
+        header_height = max(PDF_TABLE_HEADER_HEIGHT_MM, header_lines * 3.2 + 1.4)
+        x = pdf.l_margin
+        y0 = pdf.get_y()
+        for lines, width in zip(wrapped_headers, widths, strict=True):
+            pdf.rect(x, y0, width, header_height, style="DF")
+            text_y = y0 + 1.0
+            for line in lines:
+                pdf.text(x + PDF_TABLE_CELL_PAD_MM, text_y + 2.2, line)
+                text_y += 3.2
+            x += width
+        pdf.set_xy(pdf.l_margin, y0 + header_height)
 
     draw_header()
     pdf.set_font("Helvetica", size=PDF_TABLE_FONT_SIZE)
@@ -1137,7 +1223,7 @@ def _draw_key_findings_glance(
     pdf.set_text_color(20, 20, 20)
     pdf.cell(0, 5, CREDIBLE_EVENTS_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     if credible_events:
-        headers = ("Time", "Dur", "Low O2", "Sleep state", "Note")
+        headers = (LABEL_TIME, LABEL_DURATION, LABEL_LOWEST_O2, LABEL_SLEEP_STATE, LABEL_NOTE, LABEL_FEED)
         rows = [
             (
                 str(event.get("time") or ""),
@@ -1145,6 +1231,7 @@ def _draw_key_findings_glance(
                 str(event.get("lowest_o2") or ""),
                 str(event.get("sleep_state") or ""),
                 str(event.get("note") or "-") or "-",
+                str(event.get("feed") or "-") or "-",
             )
             for event in credible_events
         ]
@@ -1199,8 +1286,10 @@ def _draw_key_findings_glance(
     for entry in findings.get("glossary") or []:
         term = str(entry.get("term") or "").strip()
         meaning = str(entry.get("meaning") or "").strip()
-        if term:
-            glossary_bits.append(f"{term}: {meaning}" if meaning else term)
+        if term and meaning:
+            glossary_bits.append(meaning if meaning.lower().startswith(term.lower()) else f"{term}: {meaning}")
+        elif term:
+            glossary_bits.append(term)
     pdf.multi_cell(
         0,
         3.8,
@@ -1208,28 +1297,6 @@ def _draw_key_findings_glance(
         new_x=XPos.LMARGIN,
         new_y=YPos.NEXT,
     )
-    pdf.ln(2)
-
-
-def _draw_findings_detail(pdf: _DipReportPDF, findings: dict[str, Any]) -> None:
-    sentences = list(findings.get("sentences") or [])
-    if not sentences:
-        return
-    _ensure_space(pdf, 18)
-    pdf.set_font("Helvetica", "B", 12)
-    pdf.set_text_color(20, 20, 20)
-    pdf.cell(0, 7, FINDINGS_DETAIL_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-    pdf.set_font("Helvetica", size=9)
-    pdf.set_text_color(40, 40, 40)
-    for sentence in sentences:
-        pdf.multi_cell(
-            0,
-            4.2,
-            _pdf_safe(str(sentence)),
-            new_x=XPos.LMARGIN,
-            new_y=YPos.NEXT,
-        )
-        pdf.ln(0.3)
     pdf.ln(2)
 
 
@@ -1260,17 +1327,17 @@ def _draw_episode_block(
     pdf.multi_cell(
         0,
         4.5,
-        f"Lowest O2: {_fmt_optional_o2(episode.get('lowest_oxygen'))}    "
-        f"Time < {report['o2_warn']}%: {_fmt_seconds(episode.get('seconds_below_warn'))}    "
-        f"Time < {report['o2_critical']}%: {_fmt_seconds(episode.get('seconds_below_critical'))}",
+        f"{LABEL_LOWEST_O2}: {_fmt_optional_o2(episode.get('lowest_oxygen'))}    "
+        f"{time_below_warn_label(int(report['o2_warn']))}: {_fmt_seconds(episode.get('seconds_below_warn'))}    "
+        f"{time_below_critical_label(int(report['o2_critical']))}: {_fmt_seconds(episode.get('seconds_below_critical'))}",
         new_x=XPos.LMARGIN,
         new_y=YPos.NEXT,
     )
     pdf.multi_cell(
         0,
         4.5,
-        f"Median recovery from nadir: {_fmt_seconds(episode.get('median_recovery_seconds'))}    "
-        f"Longest recovery: {_fmt_seconds(episode.get('longest_recovery_seconds'))}",
+        f"Median {LABEL_TIME_TO_RECOVER.lower()} from lowest O2: {_fmt_seconds(episode.get('median_recovery_seconds'))}    "
+        f"Longest {LABEL_TIME_TO_RECOVER.lower()}: {_fmt_seconds(episode.get('longest_recovery_seconds'))}",
         new_x=XPos.LMARGIN,
         new_y=YPos.NEXT,
     )
@@ -1288,6 +1355,7 @@ def _draw_executive_summary(
     summary = report.get("executive_summary") or {}
     episode = summary.get("episode_summary") or {}
     excluding = summary.get("episode_summary_excluding_suspect") or {}
+    pdf.set_x(pdf.l_margin)
     pdf.set_font("Helvetica", "B", 12)
     pdf.set_text_color(20, 20, 20)
     pdf.cell(0, 7, "Episode summary", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -1295,7 +1363,7 @@ def _draw_executive_summary(
     pdf.multi_cell(
         0,
         4.5,
-        f"Monitored live time: {summary.get('monitored_minutes') or 0} min",
+        f"{LABEL_MINUTES_MONITORED}: {summary.get('monitored_minutes') or 0}",
         new_x=XPos.LMARGIN,
         new_y=YPos.NEXT,
     )
@@ -1341,15 +1409,17 @@ def _draw_executive_summary(
         new_x=XPos.LMARGIN,
         new_y=YPos.NEXT,
     )
+    warn = int(report.get("o2_warn") or 90)
+    critical = int(report.get("o2_critical") or 86)
     feed_headers = (
-        "After feed",
-        "Mon min",
-        "s<warn/h",
-        "% time",
-        "s<crit",
-        "Stretches",
+        LABEL_AFTER_FEED,
+        LABEL_MINUTES_MONITORED,
+        seconds_below_warn_per_hour_label(warn),
+        LABEL_PERCENT_TIME,
+        seconds_below_critical_label(critical),
+        LABEL_STRETCHES,
     )
-    feed_widths = (28, 28, 32, 28, 28, 42)
+    feed_widths = (24, 28, 40, 28, 32, 34)
     feed_rows = []
     for bucket in summary.get("feed_cycle") or []:
         feed_rows.append((
@@ -1369,7 +1439,8 @@ def _draw_executive_summary(
         for bucket in excluding_feed:
             bits.append(
                 f"{bucket.get('label')}: {int(bucket.get('stretch_count') or 0)} stretches, "
-                f"{float(bucket.get('seconds_below_warn_per_monitored_hour') or 0):.1f} s<warn/h"
+                f"{float(bucket.get('seconds_below_warn_per_monitored_hour') or 0):.1f} "
+                f"{seconds_below_warn_per_hour_label(warn).lower()}"
             )
         pdf.multi_cell(
             0,
@@ -1385,14 +1456,14 @@ def _draw_executive_summary(
     pdf.set_text_color(20, 20, 20)
     pdf.cell(0, 7, "Sleep-state breakdown", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     sleep_headers = (
-        "State",
-        "Mon min",
-        "s<warn/h",
-        "Stretches",
-        "Longest",
-        "Lowest O2",
+        LABEL_STATE,
+        LABEL_MINUTES_MONITORED,
+        seconds_below_warn_per_hour_label(warn),
+        LABEL_STRETCHES,
+        LABEL_LONGEST,
+        LABEL_LOWEST_O2,
     )
-    sleep_widths = (36, 28, 32, 28, 28, 34)
+    sleep_widths = (28, 28, 40, 24, 28, 38)
     sleep_rows = []
     for row in summary.get("sleep_states") or []:
         sleep_rows.append((
@@ -1412,7 +1483,8 @@ def _draw_executive_summary(
         for row in excluding_sleep:
             bits.append(
                 f"{row.get('label')}: longest {_fmt_seconds(row.get('longest_stretch_seconds'))}, "
-                f"{float(row.get('seconds_below_warn_per_monitored_hour') or 0):.1f} s<warn/h"
+                f"{float(row.get('seconds_below_warn_per_monitored_hour') or 0):.1f} "
+                f"{seconds_below_warn_per_hour_label(warn).lower()}"
             )
         pdf.multi_cell(
             0,
@@ -1422,6 +1494,165 @@ def _draw_executive_summary(
             new_y=YPos.NEXT,
         )
     pdf.ln(3)
+
+
+def _notes_text(notes: list[dict[str, Any]], tz: tzinfo) -> str:
+    parts = [format_related_note(note, tz) for note in notes]
+    return "; ".join(part for part in parts if part)
+
+
+def _nearby_care_text(
+    *,
+    start: datetime,
+    notes: list[dict[str, Any]],
+    care_events: list[dict[str, Any]],
+    tz: tzinfo,
+    assessment_tag: str = "",
+) -> str:
+    bits: list[str] = []
+    if assessment_tag:
+        bits.append(assessment_tag)
+    note_text = _notes_text(notes, tz)
+    if note_text:
+        bits.append(note_text)
+    bits.append(format_feed_before_label(start, care_events, tz))
+    return " | ".join(bits)
+
+
+def _episode_sleep_label(episode) -> str:
+    seconds: dict[str, int] = {}
+    for dip in episode.dips:
+        for state, value in (dip.sleep_state_seconds or {}).items():
+            seconds[state] = seconds.get(state, 0) + int(value)
+    if not seconds:
+        return "Unknown"
+    from app.oxygen_dips import format_sleep_state_summary
+
+    return format_sleep_state_summary(seconds)
+
+
+def _episode_is_notable(
+    episode,
+    *,
+    notes: list[dict[str, Any]],
+    o2_critical: int,
+) -> bool:
+    if episode.seconds_below_warn >= NOTABLE_EPISODE_MIN_SECONDS:
+        return True
+    if episode.lowest_oxygen < o2_critical:
+        return True
+    if notes:
+        return True
+    return False
+
+
+def _draw_graph_legend(pdf: _DipReportPDF) -> None:
+    pdf.set_font("Helvetica", size=8)
+    pdf.set_text_color(70, 70, 70)
+    pdf.multi_cell(0, 4, PDF_GRAPH_LEGEND, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font("Helvetica", size=6.5)
+    pdf.cell(18, 4, "Sleep:")
+    for state, label in PDF_SLEEP_LEGEND:
+        pdf.set_fill_color(*PDF_SLEEP_BAND_COLORS[state])
+        pdf.rect(pdf.get_x(), pdf.get_y() + 0.7, 3.2, 2.6, style="F")
+        pdf.set_x(pdf.get_x() + 4)
+        pdf.cell(pdf.get_string_width(label) + 4, 4, label)
+    pdf.ln(5)
+
+
+def _draw_compact_dip_graphs(
+    pdf: _DipReportPDF,
+    *,
+    dips: list[RawOxygenDip],
+    notes_by_index: list[list[dict[str, Any]]],
+    assessments: list[Any],
+    readings: list[OwletReading],
+    tz: tzinfo,
+    movement_source: str,
+    o2_warn: int,
+    o2_critical: int,
+    graphs_per_page: int,
+) -> None:
+    if not dips:
+        return
+    if pdf.get_y() + GRAPH_SECTION_MIN_SPACE_MM > PDF_PAGE_BOTTOM_MM:
+        pdf.add_page()
+    else:
+        pdf.ln(3)
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.set_text_color(20, 20, 20)
+    pdf.cell(0, 7, PDF_GRAPH_SECTION_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    _draw_graph_legend(pdf)
+    drawn_on_page = 0
+    for index, dip in enumerate(dips, start=1):
+        needs_new_page = (
+            drawn_on_page >= graphs_per_page
+            or pdf.get_y() + COMPACT_GRAPH_BLOCK_MM > PDF_PAGE_BOTTOM_MM
+        )
+        if needs_new_page:
+            pdf.add_page()
+            pdf.set_font("Helvetica", "B", 12)
+            pdf.set_text_color(20, 20, 20)
+            pdf.cell(0, 7, PDF_GRAPH_SECTION_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+            drawn_on_page = 0
+        pdf.set_font("Helvetica", "B", 9)
+        pdf.set_text_color(20, 20, 20)
+        pdf.multi_cell(
+            0,
+            4.5,
+            f"Dip {index}: {format_clock(dip.start_at, tz)}  "
+            f"{dip.duration_seconds}s below {o2_warn}%  "
+            f"lowest O2 {dip.lowest_oxygen:.1f}%  "
+            f"{_sleep_context(dip)}",
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
+        assessment = assessment_for_dip(dip, assessments)
+        if assessment is not None and assessment.suspect:
+            _draw_suspect_line(pdf, assessment.tag)
+        if index - 1 < len(notes_by_index) and notes_by_index[index - 1]:
+            _draw_note_line(pdf, _notes_text(notes_by_index[index - 1], tz))
+        draw_dip_overlay_chart(
+            pdf,
+            readings,
+            dip,
+            tz=tz,
+            movement_source=movement_source,
+            o2_warn=o2_warn,
+            o2_critical=o2_critical,
+            compact=True,
+            show_legend=False,
+        )
+        pdf.ln(1.5)
+        drawn_on_page += 1
+
+
+def _interleave_unmatched_notes(
+    rows: list[tuple[datetime, tuple[str, ...], str]],
+    unmatched: list[dict[str, Any]],
+    tz: tzinfo,
+    column_count: int,
+) -> tuple[list[tuple[str, ...]], list[str]]:
+    events: list[tuple[datetime, tuple[str, ...] | None, str]] = []
+    for stamp, row, note in rows:
+        events.append((stamp, row, note))
+    for note in unmatched:
+        stamp = parse_note_time(note.get("at"))
+        if stamp is None:
+            continue
+        clock = format_clock(stamp, tz)
+        text = format_related_note(note, tz) or str(note.get("note") or "")
+        filler = tuple([clock] + [""] * (column_count - 2) + [f"Care note: {text}"])
+        events.append((stamp, filler, ""))
+    events.sort(key=lambda item: item[0])
+    table_rows: list[tuple[str, ...]] = []
+    notes: list[str] = []
+    for _stamp, row, note in events:
+        if row is None:
+            continue
+        table_rows.append(row)
+        notes.append(note)
+    return table_rows, notes
 
 
 def render_oxygen_dip_pdf(
@@ -1518,20 +1749,16 @@ def render_oxygen_dip_pdf(
         day_end=window_end,
     )
     _draw_key_findings_glance(pdf, findings)
-    _draw_executive_summary(
-        pdf,
-        report,
-        tz,
-        day_iso=day_iso,
-        window_start=window_start,
-        window_end=window_end,
-    )
-    _draw_findings_detail(pdf, findings)
-    _draw_logged_feeds(pdf, report, tz)
 
     dips: list[RawOxygenDip] = report["dips"]
-    events: list[OxygenDipEvent] = report["events"]
     readings: list[OwletReading] = report["readings"]
+    care_events = report.get("care_events") or []
+    matched_notes = report.get("dip_notes") or []
+    unmatched_notes = report.get("unmatched_notes") or []
+    listed_assessments = report.get("listed_suspect_assessments") or []
+    movement_source = str(report["movement_source"])
+    o2_warn = int(report["o2_warn"])
+    o2_critical = int(report["o2_critical"])
 
     if not dips:
         pdf.set_font("Helvetica", "B", 12)
@@ -1545,59 +1772,224 @@ def render_oxygen_dip_pdf(
         )
         pdf.multi_cell(0, 6, empty_message)
         _draw_unmatched_notes(pdf, report, tz)
+        _draw_executive_summary(
+            pdf,
+            report,
+            tz,
+            day_iso=day_iso,
+            window_start=window_start,
+            window_end=window_end,
+        )
+        _draw_logged_feeds(pdf, report, tz)
         return bytes(pdf.output())
 
-    _ensure_space(pdf, 28)
-    pdf.set_font("Helvetica", "B", 12)
-    pdf.set_text_color(20, 20, 20)
-    pdf.cell(0, 7, "Individual raw dips", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-
-    headers = (
-        "Start",
-        "Recovery",
-        "Dur s",
-        "Low O2",
-        f"<{int(report['o2_critical'])}s",
-        "HR",
-        "Gap",
-        "Movement",
-        "Sleep state",
-    )
-    widths = (20, 24, 12, 14, 12, 24, 12, 32, 36)
-    dip_rows: list[tuple[str, ...]] = []
-    dip_notes: list[str] = []
-    matched_notes = report.get("dip_notes") or []
-    listed_assessments = report.get("listed_suspect_assessments") or []
-    for index, dip in enumerate(dips):
-        recovery = (
-            format_clock(dip.recovery_at, tz)
-            if dip.status == "recovered"
-            else _status_label(dip)
+    if summary_report:
+        pdf.add_page()
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.set_text_color(20, 20, 20)
+        pdf.cell(0, 7, PDF_LONG_DIP_TABLE_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        headers = (
+            LABEL_START,
+            LABEL_DURATION,
+            LABEL_LOWEST_O2,
+            LABEL_SLEEP_STATE,
+            LABEL_STATUS,
+            LABEL_NEARBY_CARE,
         )
-        start = format_clock(dip.start_at, tz)
-        if dip.from_backfill:
-            start += "*"
-        dip_rows.append((
-            start,
-            recovery,
-            str(dip.duration_seconds),
-            f"{dip.lowest_oxygen:.1f}%",
-            str(dip.seconds_below_critical),
-            _hr_context(dip),
-            _gap_text(dip),
-            _movement_context(dip),
-            _sleep_context(dip),
-        ))
-        note_text = ""
-        if index < len(matched_notes):
-            note_text = format_note_text(matched_notes[index])
-        assessment = assessment_for_dip(dip, listed_assessments)
-        if assessment is not None and assessment.suspect:
-            note_text = assessment.tag if not note_text else f"{assessment.tag}\n{note_text}"
-        dip_notes.append(note_text)
-    _draw_wrapped_table(pdf, headers, dip_rows, widths, notes=dip_notes)
+        prepared: list[tuple[datetime, tuple[str, ...], str]] = []
+        for index, dip in enumerate(dips):
+            start = format_clock(dip.start_at, tz)
+            if dip.from_backfill:
+                start += "*"
+            assessment = assessment_for_dip(dip, listed_assessments)
+            status = "Credible" if assessment is None or not assessment.suspect else "Suspect"
+            notes = matched_notes[index] if index < len(matched_notes) else []
+            care = _nearby_care_text(
+                start=dip.start_at,
+                notes=notes,
+                care_events=care_events,
+                tz=tz,
+                assessment_tag="" if assessment is None else assessment.tag,
+            )
+            prepared.append(
+                (
+                    _aware(dip.start_at),
+                    (
+                        start,
+                        f"{dip.duration_seconds}s",
+                        f"{dip.lowest_oxygen:.1f}%",
+                        _sleep_context(dip),
+                        status,
+                        care,
+                    ),
+                    "",
+                )
+            )
+        table_rows, table_notes = _interleave_unmatched_notes(
+            prepared, unmatched_notes, tz, len(headers)
+        )
+        _draw_wrapped_table(pdf, headers, table_rows, PDF_LONG_DIP_WIDTHS, notes=table_notes)
+        _draw_executive_summary(
+            pdf,
+            report,
+            tz,
+            day_iso=day_iso,
+            window_start=window_start,
+            window_end=window_end,
+        )
+        _draw_logged_feeds(pdf, report, tz)
+        _draw_compact_dip_graphs(
+            pdf,
+            dips=dips,
+            notes_by_index=matched_notes,
+            assessments=listed_assessments,
+            readings=readings,
+            tz=tz,
+            movement_source=movement_source,
+            o2_warn=o2_warn,
+            o2_critical=o2_critical,
+            graphs_per_page=SUMMARY_GRAPHS_PER_PAGE,
+        )
+    else:
+        episodes = group_stretches_into_episodes(dips)
+        episode_windows = [
+            (_aware(episode.start_at), _aware(episode.end_at)) for episode in episodes
+        ]
+        from app.dip_notes import dip_notes_only
 
-    _draw_unmatched_notes(pdf, report, tz)
+        episode_notes, episode_unmatched = relate_notes_to_windows(
+            dip_notes_only(care_events), episode_windows
+        )
+        pdf.add_page()
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.set_text_color(20, 20, 20)
+        pdf.cell(0, 7, PDF_EPISODE_TABLE_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        headers = (
+            LABEL_START,
+            LABEL_DIP_COUNT,
+            seconds_below_warn_label(o2_warn),
+            LABEL_LOWEST_O2,
+            LABEL_SLEEP_STATE,
+            LABEL_NEARBY_CARE,
+        )
+        prepared = []
+        notable_dips: list[RawOxygenDip] = []
+        notable_notes: list[list[dict[str, Any]]] = []
+        notable_assessments: list[Any] = []
+        dip_index = {
+            _aware(dip.start_at).isoformat(): index for index, dip in enumerate(dips)
+        }
+        for index, episode in enumerate(episodes):
+            start = format_clock(episode.start_at, tz)
+            notes = episode_notes[index] if index < len(episode_notes) else []
+            tags = []
+            for dip in episode.dips:
+                assessment = assessment_for_dip(dip, listed_assessments)
+                if assessment is not None and assessment.suspect:
+                    tags.append(assessment.tag)
+            care = _nearby_care_text(
+                start=episode.start_at,
+                notes=notes,
+                care_events=care_events,
+                tz=tz,
+                assessment_tag="; ".join(dict.fromkeys(tags)),
+            )
+            prepared.append(
+                (
+                    _aware(episode.start_at),
+                    (
+                        start,
+                        str(len(episode.dips)),
+                        f"{episode.seconds_below_warn}s",
+                        f"{episode.lowest_oxygen:.1f}%",
+                        _episode_sleep_label(episode),
+                        care,
+                    ),
+                    "",
+                )
+            )
+            if _episode_is_notable(episode, notes=notes, o2_critical=o2_critical):
+                representative = min(episode.dips, key=lambda dip: dip.lowest_oxygen)
+                notable_dips.append(representative)
+                match_index = dip_index.get(_aware(representative.start_at).isoformat())
+                notable_notes.append(
+                    matched_notes[match_index]
+                    if match_index is not None and match_index < len(matched_notes)
+                    else notes
+                )
+                notable_assessments.append(
+                    assessment_for_dip(representative, listed_assessments)
+                )
+        table_rows, table_notes = _interleave_unmatched_notes(
+            prepared, episode_unmatched or unmatched_notes, tz, len(headers)
+        )
+        _draw_wrapped_table(pdf, headers, table_rows, PDF_EPISODE_WIDTHS, notes=table_notes)
+        _draw_executive_summary(
+            pdf,
+            report,
+            tz,
+            day_iso=day_iso,
+            window_start=window_start,
+            window_end=window_end,
+        )
+        _draw_logged_feeds(pdf, report, tz)
+        _draw_compact_dip_graphs(
+            pdf,
+            dips=notable_dips,
+            notes_by_index=notable_notes,
+            assessments=listed_assessments,
+            readings=readings,
+            tz=tz,
+            movement_source=movement_source,
+            o2_warn=o2_warn,
+            o2_critical=o2_critical,
+            graphs_per_page=DAILY_GRAPHS_PER_PAGE,
+        )
+
+        pdf.add_page()
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.set_text_color(20, 20, 20)
+        pdf.cell(0, 7, f"{PDF_APPENDIX_TITLE}: {PDF_RAW_DIP_APPENDIX_TITLE}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        raw_headers = (
+            LABEL_START,
+            LABEL_DURATION,
+            LABEL_LOWEST_O2,
+            seconds_below_critical_label(o2_critical),
+            LABEL_HEART_RATE_AT_LOWEST,
+            LABEL_TIME_TO_RECOVER,
+            LABEL_SLEEP_STATE,
+            LABEL_NEARBY_CARE,
+        )
+        raw_rows = []
+        raw_notes = []
+        for index, dip in enumerate(dips):
+            start = format_clock(dip.start_at, tz)
+            if dip.from_backfill:
+                start += "*"
+            assessment = assessment_for_dip(dip, listed_assessments)
+            notes = matched_notes[index] if index < len(matched_notes) else []
+            raw_rows.append(
+                (
+                    start,
+                    f"{dip.duration_seconds}s",
+                    f"{dip.lowest_oxygen:.1f}%",
+                    f"{dip.seconds_below_critical}s",
+                    _hr_context(dip),
+                    "-" if dip.recovery_seconds is None else f"{dip.recovery_seconds}s",
+                    _sleep_context(dip),
+                    _nearby_care_text(
+                        start=dip.start_at,
+                        notes=notes,
+                        care_events=care_events,
+                        tz=tz,
+                        assessment_tag="" if assessment is None else assessment.tag,
+                    ),
+                )
+            )
+            raw_notes.append("")
+        _draw_wrapped_table(
+            pdf, raw_headers, raw_rows, PDF_RAW_APPENDIX_WIDTHS, notes=raw_notes
+        )
 
     if any(dip.from_backfill for dip in dips):
         pdf.ln(1)
@@ -1609,80 +2001,5 @@ def render_oxygen_dip_pdf(
             f"* Start time comes from imported {BACKFILL_AVERAGE_WINDOW_SECONDS // 60}-minute "
             "Owlet averages; duration is approximate.",
         )
-
-    pdf.ln(4)
-    _ensure_space(pdf, 36)
-    pdf.set_font("Helvetica", "B", 12)
-    pdf.set_text_color(20, 20, 20)
-    pdf.cell(0, 7, "Per-dip overlay traces (O2, heart rate, movement)", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-
-    movement_source = str(report["movement_source"])
-    o2_warn = int(report["o2_warn"])
-    o2_critical = int(report["o2_critical"])
-    for index, dip in enumerate(dips, start=1):
-        _ensure_space(pdf, PDF_DIP_BLOCK_HEIGHT_MM)
-        pdf.set_font("Helvetica", "B", 9)
-        pdf.set_text_color(20, 20, 20)
-        backfill = "  [imported 10-minute averages]" if dip.from_backfill else ""
-        pdf.multi_cell(
-            0,
-            5,
-            f"Dip {index}: {_dip_summary_line(dip, tz, o2_warn)}{backfill}",
-            new_x=XPos.LMARGIN,
-            new_y=YPos.NEXT,
-        )
-        assessment = assessment_for_dip(dip, listed_assessments)
-        if assessment is not None and assessment.suspect:
-            _draw_suspect_line(pdf, assessment.tag)
-        if index - 1 < len(matched_notes) and matched_notes[index - 1]:
-            _draw_note_line(pdf, format_note_text(matched_notes[index - 1]))
-        draw_dip_overlay_chart(
-            pdf,
-            readings,
-            dip,
-            tz=tz,
-            movement_source=movement_source,
-            o2_warn=o2_warn,
-            o2_critical=o2_critical,
-        )
-        pdf.ln(2)
-
-    pdf.ln(2)
-    pdf.set_font("Helvetica", "B", 12)
-    pdf.set_text_color(20, 20, 20)
-    pdf.cell(0, 7, "Event traces (O2, heart rate, movement)", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-
-    for index, event in enumerate(events, start=1):
-        if pdf.get_y() > PDF_PAGE_BOTTOM_MM - PDF_EVENT_BLOCK_HEIGHT_MM:
-            pdf.add_page()
-        pdf.set_font("Helvetica", "B", 10)
-        pdf.set_text_color(20, 20, 20)
-        backfill = "  [imported 10-minute averages]" if event.from_backfill else ""
-        pdf.cell(
-            0,
-            6,
-            f"Event {index}: {format_clock(event.start_at, tz)} to "
-            f"{format_clock(event.end_at, tz)}  lowest {event.lowest_oxygen:.1f}%  "
-            f"{len(event.dips)} raw dip(s){backfill}",
-            new_x=XPos.LMARGIN, new_y=YPos.NEXT,
-        )
-        pad = PDF_TRACE_PAD_SECONDS
-        trace_start = event.start_at.timestamp() - pad
-        trace_end = event.end_at.timestamp() + pad
-        window_rows = [
-            row
-            for row in readings
-            if trace_start <= _aware(row.recorded_at).timestamp() <= trace_end
-        ]
-        _draw_trace(
-            pdf,
-            window_rows,
-            start=event.start_at - timedelta(seconds=pad),
-            end=event.end_at + timedelta(seconds=pad),
-            movement_source=movement_source,
-            o2_warn=o2_warn,
-            tz=tz,
-        )
-        pdf.ln(2)
 
     return bytes(pdf.output())

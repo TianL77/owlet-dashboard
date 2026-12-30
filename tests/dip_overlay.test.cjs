@@ -66,8 +66,8 @@ test('overlay chart plots zero movement and includes warn line plus clock ticks'
   assert.match(html, /Movement raw 0–0/);
   assert.match(html, /O₂ %/);
   assert.match(html, /HR bpm/);
-  assert.match(html, /warn 90%/);
-  assert.match(html, /crit 86%/);
+  assert.match(html, /warning 90%/);
+  assert.match(html, /critical 86%/);
   assert.match(html, /sleep-band light/);
   assert.match(html, /sleep-band awake/);
   assert.match(html, /Deep sleep/);
@@ -100,5 +100,5 @@ test('overlay draws the movement artifact threshold when movement reaches it', (
   ];
   const html = context.focusDipOverlayChart(dip, rows, 90, 86);
   assert.match(html, /motion-threshold/);
-  assert.match(html, /motion 15/);
+  assert.match(html, /movement 15/);
 });

@@ -1682,10 +1682,10 @@ SHELL_JS = """<script>
       + '<div class="focus-dip-legend">'
       + '<span class="o2">O₂ %</span><span class="hr">HR bpm</span>'
       + '<span class="mv">Movement ' + moveSource + ' ' + Math.round(moveLo) + '–' + Math.round(moveHi) + '</span>'
-      + '<span class="warn">warn ' + warn + '%</span>'
+      + '<span class="warn">warning ' + warn + '%</span>'
       + (critical >= o2.lo && critical <= o2.hi
-        ? '<span class="crit">crit ' + critical + '%</span>' : '')
-      + '<span class="mv">motion ' + FOCUS_MOVEMENT_ARTIFACT_THRESHOLD + '</span>'
+        ? '<span class="crit">critical ' + critical + '%</span>' : '')
+      + '<span class="mv">movement ' + FOCUS_MOVEMENT_ARTIFACT_THRESHOLD + '</span>'
       + '</div>'
       + '<div class="focus-dip-sleep-legend">'
       + '<span class="deep">Deep sleep</span><span class="light">Light sleep</span>'
@@ -1792,6 +1792,7 @@ SHELL_JS = """<script>
         if (!isFinite(dipStart) || !isFinite(dipEnd)) return;
         var overlap = Math.max(0, Math.min(end, dipEnd) - Math.max(start, dipStart));
         var dist = overlap > 0 ? 0 : (dipStart > end ? dipStart - end : start - dipEnd);
+        if (overlap <= 0 && dist > NOTE_MATCH_TOLERANCE_MS) return;
         if (overlap > bestOverlap || (overlap === bestOverlap && dist < bestDist)) {
           best = dip;
           bestOverlap = overlap;
@@ -1868,12 +1869,25 @@ SHELL_JS = """<script>
     if (!text) return;
     if (text.length > NOTE_MAX_CHARS) return;
     var id = form.getAttribute('data-note-id');
+    var noteAt = noteTimeFromForm(form);
+    var dipStart = form.getAttribute('data-dip-start') || null;
+    var dipEnd = form.getAttribute('data-dip-end') || null;
+    if (dipStart && dipEnd) {
+      var noteMs = Date.parse(noteAt);
+      var startMs = Date.parse(dipStart);
+      var endMs = Date.parse(dipEnd);
+      if (isFinite(noteMs) && isFinite(startMs) && isFinite(endMs)
+          && noteDistanceMs(noteMs, startMs, endMs) > NOTE_MATCH_TOLERANCE_MS) {
+        dipStart = null;
+        dipEnd = null;
+      }
+    }
     var payload = {
       kind: DIP_NOTE_KIND,
       note: text,
-      at: noteTimeFromForm(form),
-      dip_start_at: form.getAttribute('data-dip-start') || null,
-      dip_end_at: form.getAttribute('data-dip-end') || null
+      at: noteAt,
+      dip_start_at: dipStart,
+      dip_end_at: dipEnd
     };
     var response = id
       ? await window.owletFetch('/api/events/' + id, {
@@ -1963,7 +1977,7 @@ SHELL_JS = """<script>
       var hr = dip.heart_rate_at_lowest == null ? '—' : (Math.round(dip.heart_rate_at_lowest) + ' bpm');
       var sleep = dip.sleep_state_summary || 'Unknown';
       var crit = dip.seconds_below_critical == null ? '' : (' · ' + dip.seconds_below_critical + 's below ' + critical + '%');
-      var recov = dip.recovery_seconds == null ? '' : (' · recovered in ' + dip.recovery_seconds + 's from nadir');
+      var recov = dip.recovery_seconds == null ? '' : (' · recovered in ' + dip.recovery_seconds + 's from lowest O2');
       var backfill = dip.from_backfill
         ? '<div class="focus-dip-note">Imported Owlet history (10-minute averages) — per-second timing is not available.</div>'
         : '';
@@ -1989,7 +2003,7 @@ SHELL_JS = """<script>
         + '<span class="depth">' + Number(dip.lowest_oxygen).toFixed(1) + '%</span></header>'
         + '<p>' + dip.duration_seconds + 's under ' + warn + '% · HR ' + hr
         + crit + recov
-        + ' · gap to next ' + gap + ' · movement ' + escapeHtml(move)
+        + ' · time since previous dip ' + gap + ' · movement ' + escapeHtml(move)
         + ' · ' + escapeHtml(sleep) + '</p>'
         + focusDipOverlayChart(dip, rows, warn, critical)
         + motionNote + backfill + noteBlock + '</article>';

@@ -154,7 +154,16 @@ async def test_pdf_today_token_and_explicit_today_are_capped_at_extraction(bundl
         bundle["store"],
         bundle["account"]["id"],
         past,
-        [(0, 97, 0), (5, 88, 0), (10, 86, 0), (15, 94, 0)],
+        [
+            (0, 97, 0),
+            (5, 88, 0),
+            (10, 87, 0),
+            (15, 86, 0),
+            (20, 87, 0),
+            (25, 88, 0),
+            (30, 89, 0),
+            (35, 94, 0),
+        ],
     )
     await _insert_series(
         bundle["store"],
@@ -177,8 +186,8 @@ async def test_pdf_today_token_and_explicit_today_are_capped_at_extraction(bundl
         assert "extracted at" in text
         assert "86.0%" in text or "86%" in text
         assert "84.0%" not in text and "83.0%" not in text
-        assert "Per-dip overlay traces" in text
-        assert "Trace window" in text
+        assert "Dip graphs" in text
+        assert "lowest O2" in text
 
 
 @pytest.mark.asyncio
@@ -189,7 +198,7 @@ async def test_pdf_per_dip_overlay_includes_zero_movement_and_window_bounds(bund
     samples = [
         (0, 97.0, 0.0, 128.0),
         (5, 88.0, 0.0, 140.0),
-        (10, 87.0, 0.0, 146.0),
+        (10, 84.0, 0.0, 146.0),
         (15, 94.0, 0.0, 130.0),
         (20, 96.0, 0.0, 128.0),
     ]
@@ -211,21 +220,22 @@ async def test_pdf_per_dip_overlay_includes_zero_movement_and_window_bounds(bund
     pdf = render_oxygen_dip_pdf(report, day_iso="2026-07-02", tz=tz)
     assert pdf.startswith(b"%PDF-")
     text = pdf.decode("latin-1", errors="ignore")
-    assert "Per-dip overlay traces" in text
-    assert "Trace window" in text
+    assert "Dip graphs" in text
+    assert "lowest O2" in text
     assert "01:59:55" in text or "02:00:00" in text
     assert "peak movement 0" in text
-    assert "Movement raw 0-0" in text
     assert dip.peak_movement == 0
     # 5s before 02:00:05 EDT start is 02:00:00; recovery 02:00:15 + 5s is 02:00:20.
     assert "02:00:00" in text
     assert "02:00:20" in text
-    assert PDF_INTERVAL_VALUES_CAPTION in text
-    assert "87.0" in text
+    assert PDF_INTERVAL_VALUES_CAPTION not in text
+    assert "84.0" in text
     assert "146" in text
     assert "Sleep state" in text
     assert "Light sleep" in text
     assert "Episode summary" in text
+    assert "Episodes" in text
+    assert "Appendix: All raw dips" in text
 
 
 def test_overlay_label_indexes_cover_short_and_long_dips_including_nadir():
@@ -352,10 +362,9 @@ async def test_pdf_uses_logged_feeds_and_labels_event_trace_axes(bundle):
     assert "Logged feeds" in text
     assert "80 ml" in text
     assert " oz" not in text
-    # Event traces now carry start/end clocks and Y-axis min/max labels.
+    # Compact event traces carry start/end clocks and oxygen axis labels.
     assert "01:59:00" in text or "02:00:00" in text
-    assert "O2 %" in text
-    assert "HR bpm" in text
+    assert "Dip graphs" in text
     assert "%" in text
 
 

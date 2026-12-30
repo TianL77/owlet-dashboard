@@ -742,16 +742,28 @@ def build_dip_report(
 def _matched_dip_notes(
     dips: list[RawOxygenDip], care_events: list[dict[str, Any]]
 ) -> list[list[dict[str, Any]]]:
-    from app.dip_notes import dip_notes_only, match_notes_to_dips, notes_payload
+    from app.dip_notes import dip_notes_only, relate_notes_to_dips
 
-    attached, _unmatched = match_notes_to_dips(dip_notes_only(care_events), dips)
-    return [notes_payload(notes) for notes in attached]
+    attached, _unmatched = relate_notes_to_dips(dip_notes_only(care_events), dips)
+    return [notes_payload_with_offset(notes) for notes in attached]
 
 
 def _unmatched_dip_notes(
     dips: list[RawOxygenDip], care_events: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    from app.dip_notes import dip_notes_only, match_notes_to_dips, notes_payload
+    from app.dip_notes import dip_notes_only, relate_notes_to_dips
 
-    _attached, unmatched = match_notes_to_dips(dip_notes_only(care_events), dips)
-    return notes_payload(unmatched)
+    _attached, unmatched = relate_notes_to_dips(dip_notes_only(care_events), dips)
+    return notes_payload_with_offset(unmatched)
+
+
+def notes_payload_with_offset(notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    from app.dip_notes import notes_payload
+
+    payload = notes_payload(notes)
+    for item, note in zip(payload, notes, strict=True):
+        if note.get("offset_label"):
+            item["offset_label"] = note.get("offset_label")
+        if note.get("offset_seconds") is not None:
+            item["offset_seconds"] = note.get("offset_seconds")
+    return payload

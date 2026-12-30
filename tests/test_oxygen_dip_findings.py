@@ -86,8 +86,9 @@ def test_key_findings_no_dips_still_explains_the_day():
     assert "not a diagnosis" in text.lower() or "Not a diagnosis" in text
     assert any(entry["term"] == "Inactive" for entry in findings["glossary"])
     inactive = next(entry["meaning"] for entry in findings["glossary"] if entry["term"] == "Inactive")
-    assert "code 0" in inactive
-    assert "offline" in inactive.lower()
+    assert "clear sleep stage" in inactive
+    assert "charging" in inactive.lower()
+    assert "code 0" not in inactive
     assert findings["suspect_line"].startswith("Suspect:")
 
 
@@ -259,7 +260,7 @@ def test_glance_block_lists_compact_metrics_for_summary_and_daily():
         findings = report["key_findings"]
         labels = [item["label"] for item in findings["glance"]["metrics"]]
         assert "Lowest O2" in labels
-        assert "Time <90%" in labels
+        assert "Time below 90%" in labels
         assert "Longest credible stretch" in labels
         assert findings["credible_title"] == CREDIBLE_EVENTS_TITLE
         assert findings["detail_title"] == FINDINGS_DETAIL_TITLE
@@ -298,14 +299,14 @@ def test_pdf_page_one_includes_findings_glossary_and_suspect_tag():
     assert KEY_FINDINGS_TITLE in text
     assert GLANCE_TITLE in text
     assert CREDIBLE_EVENTS_TITLE in text
-    assert FINDINGS_DETAIL_TITLE in text
+    assert FINDINGS_DETAIL_TITLE not in text
     assert GLOSSARY_TITLE in text
     assert "Inactive" in text
-    assert "code 0" in text
+    assert "code 0" not in text
+    assert "clear sleep stage" in text
     assert "Suspect:" in text
     assert "Excluding suspect stretches" in text
     assert "As recorded" in text
     assert "not a medical monitor" in text
-    # Column headers from the earlier layout stay in place.
     assert "Sleep state" in text
-    assert "Individual raw dips" in text
+    assert "Long dips" in text

@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
+from app.dip_notes import format_feed_before_label, format_related_note
 from app.oxygen_dip_flags import (
     SUSPECT_REASON_FLAT_MOTION,
     SUSPECT_REASON_FROZEN,
@@ -20,6 +21,13 @@ from app.oxygen_dip_flags import (
     assessment_for_dip,
     dip_is_suspect,
     suspect_start_keys,
+)
+from app.oxygen_dip_labels import (
+    GLOSSARY_INACTIVE_MEANING,
+    GLOSSARY_INACTIVE_TERM,
+    LABEL_LOWEST_O2,
+    seconds_below_warn_per_hour_label,
+    time_below_warn_label,
 )
 from app.oxygen_dip_summary import (
     FEED_ANCHOR_SOURCE_ESTIMATED,
@@ -52,22 +60,17 @@ FINDINGS_DISCLAIMER = (
     "or Base Station alarms."
 )
 FINDINGS_NO_FEED_BEFORE = "no logged feed before"
-FINDINGS_LAST_FEED_BEFORE_PREFIX = "last feed before:"
+FINDINGS_LAST_FEED_BEFORE_PREFIX = "Feed"
 
 SHORT_SUSPECT_REASONS = {
-    SUSPECT_REASON_FROZEN: "frozen vitals",
-    SUSPECT_REASON_POST_GAP: "post-gap start",
-    SUSPECT_REASON_FLAT_MOTION: "flat low + motion",
-    SUSPECT_REASON_HR_JUMP: "HR jump",
+    SUSPECT_REASON_FROZEN: "oxygen and heart rate stayed nearly unchanged",
+    SUSPECT_REASON_POST_GAP: "started soon after charging or a gap",
+    SUSPECT_REASON_FLAT_MOTION: "flat low oxygen with heavy movement",
+    SUSPECT_REASON_HR_JUMP: "heart rate jumped sharply",
     SUSPECT_REASON_HANDLING: "handling note",
 }
 
-GLOSSARY_ENTRIES = (
-    ("Deep sleep", "Owlet code 15"),
-    ("Light sleep", "Owlet code 8"),
-    ("Awake", "Owlet code 1"),
-    ("Inactive", "Owlet code 0; live vitals, not an offline gap"),
-)
+GLOSSARY_ENTRIES = ((GLOSSARY_INACTIVE_TERM, GLOSSARY_INACTIVE_MEANING),)
 
 
 def glossary_payload() -> list[dict[str, str]]:
@@ -156,29 +159,40 @@ def _last_feed_before(
     return max(prior, key=_as_utc)
 
 
-def _feed_before_label(moment: datetime, feeds: list[datetime], tz: tzinfo) -> str:
+def _feed_before_label(
+    moment: datetime,
+    feeds: list[datetime],
+    tz: tzinfo,
+    care_events: list[dict[str, Any]] | None = None,
+) -> str:
+    if care_events:
+        return format_feed_before_label(moment, care_events, tz)
     last = _last_feed_before(moment, feeds)
     if last is None:
         return FINDINGS_NO_FEED_BEFORE
     minutes = int((_as_utc(moment) - _as_utc(last)).total_seconds() // 60)
     clock = format_clock(last, tz)
-    short_clock = _as_utc(last).astimezone(tz).strftime("%H:%M")
-    return f"{FINDINGS_LAST_FEED_BEFORE_PREFIX} {short_clock or clock}, {minutes} min earlier"
+    return f"Feed {clock}, {minutes} min earlier"
 
 
 def _dip_sleep_label(dip: RawOxygenDip) -> str:
     return dip.sleep_state_summary or "Unknown"
 
 
-def _note_for_index(notes: list[Any], index: int) -> str:
+def _note_for_index(notes: list[Any], index: int, tz: tzinfo | None = None) -> str:
     if index < 0 or index >= len(notes):
         return ""
     item = notes[index]
     if isinstance(item, list):
-        parts = [str(note.get("note") or "").strip() for note in item if isinstance(note, dict)]
-        return " ".join(part for part in parts if part)
+        if tz is None:
+            parts = [str(note.get("note") or "").strip() for note in item if isinstance(note, dict)]
+            return " ".join(part for part in parts if part)
+        parts = [format_related_note(note, tz) for note in item if isinstance(note, dict)]
+        return "; ".join(part for part in parts if part)
     if isinstance(item, dict):
-        return str(item.get("note") or "").strip()
+        if tz is None:
+            return str(item.get("note") or "").strip()
+        return format_related_note(item, tz)
     return str(item or "").strip()
 
 
@@ -555,12 +569,12 @@ def _glance_metrics(
                 f"{listed_count} total / {suspect_count} suspect / {credible_count} credible"
             ),
         },
-        {"label": "Lowest O2", "value": _fmt_o2_one(None if lowest is None else float(lowest))},
+        {"label": LABEL_LOWEST_O2, "value": _fmt_o2_one(None if lowest is None else float(lowest))},
         {
-            "label": "Time <90%",
+            "label": time_below_warn_label(int(report.get("o2_warn") or 90)),
             "value": (
                 f"{_fmt_seconds_short(as_is.get('seconds_below_warn'))} recorded / "
-                f"{_fmt_seconds_short(excluding.get('seconds_below_warn'))} excl. suspect"
+                f"{_fmt_seconds_short(excluding.get('seconds_below_warn'))} excluding suspect"
             ),
         },
         {
@@ -573,7 +587,7 @@ def _glance_metrics(
     if calmest is not None and worst is not None:
         metrics.append(
             {
-                "label": "Sleep (s<warn/h)",
+                "label": "Sleep: " + seconds_below_warn_per_hour_label(int(report.get("o2_warn") or 90)),
                 "value": (
                     f"calmest {calmest.get('label')} "
                     f"({float(calmest.get('seconds_below_warn_per_monitored_hour') or 0):.0f}) · "
@@ -604,7 +618,10 @@ def _glance_metrics(
         metrics.append(
             {
                 "label": "Post-feed low O2",
-                "value": f"{top[0]} ({top[1]:.0f}s/h); {coverage}",
+                "value": (
+                    f"{top[0]} ({top[1]:.0f} seconds below "
+                    f"{int(report.get('o2_warn') or 90)}% per hour); {coverage}"
+                ),
             }
         )
     lines = [f"{row['label']}: {row['value']}" for row in metrics]
@@ -616,6 +633,21 @@ def _glance_metrics(
     return metrics, lines
 
 
+def _credible_listed_dips_by_significance(
+    listed: list[RawOxygenDip],
+    assessments: list[DipSuspectAssessment],
+) -> list[RawOxygenDip]:
+    credible = _credible_listed_dips(listed, assessments)
+    credible.sort(
+        key=lambda dip: (
+            -dip.duration_seconds,
+            dip.lowest_oxygen,
+            _as_utc(dip.start_at),
+        )
+    )
+    return credible
+
+
 def _credible_event_rows(
     *,
     listed: list[RawOxygenDip],
@@ -623,10 +655,11 @@ def _credible_event_rows(
     notes: list[Any],
     feeds: list[datetime],
     tz: tzinfo,
+    care_events: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, str]], str]:
-    credible = _credible_listed_dips_by_time(listed, assessments)
+    credible = _credible_listed_dips_by_significance(listed, assessments)
     note_by_start = {
-        _as_utc(dip.start_at).isoformat(): _note_for_index(notes, index)
+        _as_utc(dip.start_at).isoformat(): _note_for_index(notes, index, tz)
         for index, dip in enumerate(listed)
     }
     rows: list[dict[str, str]] = []
@@ -639,7 +672,7 @@ def _credible_event_rows(
                 "lowest_o2": _fmt_o2(dip.lowest_oxygen),
                 "sleep_state": _dip_sleep_label(dip),
                 "note": note_by_start.get(_as_utc(dip.start_at).isoformat()) or "",
-                "feed": _feed_before_label(dip.start_at, feeds, tz),
+                "feed": _feed_before_label(dip.start_at, feeds, tz, care_events),
             }
         )
     overflow = ""
@@ -749,11 +782,14 @@ def _detail_sentences(
     else:
         sentences.append("The more credible listed events, meaning those not flagged suspect, include:")
         note_by_start = {
-            _as_utc(dip.start_at).isoformat(): _note_for_index(notes, index)
+            _as_utc(dip.start_at).isoformat(): _note_for_index(notes, index, tz)
             for index, dip in enumerate(listed)
         }
-        for dip in credible[:FINDINGS_MAX_CREDIBLE_EVENTS]:
-            feed_bit = _feed_before_label(dip.start_at, feeds, tz)
+        ranked = _credible_listed_dips_by_significance(listed, listed_assessments)
+        for dip in ranked[:FINDINGS_MAX_CREDIBLE_EVENTS]:
+            feed_bit = _feed_before_label(
+                dip.start_at, feeds, tz, report.get("care_events") or []
+            )
             note = note_by_start.get(_as_utc(dip.start_at).isoformat()) or ""
             note_bit = f" Note: {note}." if note else ""
             sentences.append(
@@ -860,6 +896,7 @@ def build_key_findings(
         notes=notes,
         feeds=feeds,
         tz=tz,
+        care_events=report.get("care_events") or [],
     )
     reason_text = _reason_summary(listed_assessments, short=True)
     if suspect_count:

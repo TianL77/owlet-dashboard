@@ -19,6 +19,10 @@ from app.oxygen_dips import RawOxygenDip, dip_close_at, format_clock
 CARE_EVENT_DIP_NOTE_KIND = "Dip note"
 NOTE_MAX_CHARS = 500
 NOTE_MATCH_TOLERANCE_SECONDS = 120
+NOTE_RELATE_BEFORE_SECONDS = 10 * 60
+NOTE_RELATE_AFTER_SECONDS = 5 * 60
+NOTE_SNAPSHOT_SLACK_SECONDS = NOTE_MATCH_TOLERANCE_SECONDS
+NOTE_BUCKET_SNAP_SECONDS = (5 * 60, 10 * 60)
 NOTE_KIND_MAX_CHARS = 60
 
 DIP_NOTE_PUSH_EVENT = "dip_annotation"
@@ -45,6 +49,7 @@ DIP_NOTE_QUICK_PHRASES = (
 PDF_NOTE_PREFIX = "Note: "
 PDF_UNMATCHED_NOTES_TITLE = "Care notes"
 PDF_NOTE_MAX_CHARS = NOTE_MAX_CHARS
+CARE_EVENT_FEED_KIND = "Feeding"
 
 
 def _as_utc(moment: datetime) -> datetime:
@@ -101,6 +106,93 @@ def seconds_from_window(note_at: datetime, start: datetime, end: datetime) -> fl
     return (moment - window_end).total_seconds()
 
 
+def signed_seconds_from_window(note_at: datetime, start: datetime, end: datetime) -> float:
+    """Negative when the note is before the window, positive when after."""
+    moment = _as_utc(note_at)
+    window_start = _as_utc(start)
+    window_end = _as_utc(end)
+    if window_start <= moment <= window_end:
+        return 0.0
+    if moment < window_start:
+        return -((window_start - moment).total_seconds())
+    return (moment - window_end).total_seconds()
+
+
+def note_relates_to_window(
+    note_at: datetime,
+    start: datetime,
+    end: datetime,
+    *,
+    before_seconds: int = NOTE_RELATE_BEFORE_SECONDS,
+    after_seconds: int = NOTE_RELATE_AFTER_SECONDS,
+) -> bool:
+    signed = signed_seconds_from_window(note_at, start, end)
+    if signed == 0:
+        return True
+    if signed < 0:
+        return abs(signed) <= before_seconds
+    return signed <= after_seconds
+
+
+def format_note_offset(
+    note_at: datetime,
+    start: datetime,
+    end: datetime,
+) -> str:
+    from app.oxygen_dip_labels import (
+        NOTE_OFFSET_AFTER,
+        NOTE_OFFSET_BEFORE,
+        NOTE_OFFSET_DURING,
+    )
+
+    signed = signed_seconds_from_window(note_at, start, end)
+    if signed == 0:
+        return NOTE_OFFSET_DURING
+    minutes = max(1, int(round(abs(signed) / 60.0)))
+    if signed < 0:
+        return NOTE_OFFSET_BEFORE.format(minutes=minutes)
+    return NOTE_OFFSET_AFTER.format(minutes=minutes)
+
+
+def snapshot_looks_bucket_snapped(
+    dip_start_at: object,
+    dip_end_at: object,
+) -> bool:
+    start = parse_note_time(dip_start_at)
+    end = parse_note_time(dip_end_at)
+    if start is None or end is None:
+        return False
+    duration = int(round((end - start).total_seconds()))
+    if duration not in NOTE_BUCKET_SNAP_SECONDS:
+        return False
+    start_local_seconds = start.second
+    return start_local_seconds == 0 and start.microsecond == 0
+
+
+def sanitize_dip_note_snapshot(
+    *,
+    note_at: object,
+    dip_start_at: object,
+    dip_end_at: object,
+) -> tuple[str | None, str | None]:
+    """Drop a stored dip window that cannot belong to this note time.
+
+    Existing rows are left unchanged until a later write. New writes never keep
+    a 5- or 10-minute bucket window, or a snapshot whose dip is farther from
+    the note than ``NOTE_SNAPSHOT_SLACK_SECONDS``.
+    """
+    start = parse_note_time(dip_start_at)
+    end = parse_note_time(dip_end_at)
+    moment = parse_note_time(note_at)
+    if start is None or end is None or moment is None:
+        return None, None
+    if snapshot_looks_bucket_snapped(start, end):
+        return None, None
+    if seconds_from_window(moment, start, end) > NOTE_SNAPSHOT_SLACK_SECONDS:
+        return None, None
+    return start.isoformat(), end.isoformat()
+
+
 def match_notes_to_windows(
     notes: list[dict[str, Any]],
     windows: list[tuple[datetime, datetime]],
@@ -142,6 +234,132 @@ def match_notes_to_dips(
 ) -> tuple[list[list[dict[str, Any]]], list[dict[str, Any]]]:
     windows = [dip_window(dip) for dip in dips]
     return match_notes_to_windows(notes, windows, tolerance_seconds=tolerance_seconds)
+
+
+def relate_notes_to_windows(
+    notes: list[dict[str, Any]],
+    windows: list[tuple[datetime, datetime]],
+    *,
+    before_seconds: int = NOTE_RELATE_BEFORE_SECONDS,
+    after_seconds: int = NOTE_RELATE_AFTER_SECONDS,
+) -> tuple[list[list[dict[str, Any]]], list[dict[str, Any]]]:
+    """Attach each note to the overlapping or nearest window in the relate range."""
+    attached: list[list[dict[str, Any]]] = [[] for _ in windows]
+    unmatched: list[dict[str, Any]] = []
+    for note in notes:
+        note_at = parse_note_time(note.get("at"))
+        if note_at is None:
+            unmatched.append(note)
+            continue
+        best_index: int | None = None
+        best_distance: float | None = None
+        for index, (start, end) in enumerate(windows):
+            if not note_relates_to_window(
+                note_at,
+                start,
+                end,
+                before_seconds=before_seconds,
+                after_seconds=after_seconds,
+            ):
+                continue
+            distance = seconds_from_window(note_at, start, end)
+            if best_distance is None or distance < best_distance:
+                best_index = index
+                best_distance = distance
+            elif distance == best_distance and best_index is not None:
+                if start < windows[best_index][0]:
+                    best_index = index
+        if best_index is None:
+            unmatched.append(note)
+        else:
+            payload = dict(note)
+            start, end = windows[best_index]
+            payload["offset_label"] = format_note_offset(note_at, start, end)
+            payload["offset_seconds"] = signed_seconds_from_window(note_at, start, end)
+            attached[best_index].append(payload)
+    for group in attached:
+        group.sort(key=lambda item: parse_note_time(item.get("at")) or datetime.min.replace(tzinfo=UTC))
+    unmatched.sort(key=lambda item: parse_note_time(item.get("at")) or datetime.min.replace(tzinfo=UTC))
+    return attached, unmatched
+
+
+def relate_notes_to_dips(
+    notes: list[dict[str, Any]],
+    dips: list[RawOxygenDip] | list[dict[str, Any]],
+    *,
+    before_seconds: int = NOTE_RELATE_BEFORE_SECONDS,
+    after_seconds: int = NOTE_RELATE_AFTER_SECONDS,
+) -> tuple[list[list[dict[str, Any]]], list[dict[str, Any]]]:
+    windows = [dip_window(dip) for dip in dips]
+    return relate_notes_to_windows(
+        notes,
+        windows,
+        before_seconds=before_seconds,
+        after_seconds=after_seconds,
+    )
+
+
+def feed_events_only(care_events: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    return [
+        event
+        for event in (care_events or [])
+        if str(event.get("kind") or "") == CARE_EVENT_FEED_KIND
+    ]
+
+
+def last_feed_before(
+    moment: datetime,
+    care_events: list[dict[str, Any]] | None,
+) -> dict[str, Any] | None:
+    stamp = _as_utc(moment)
+    prior: list[tuple[datetime, dict[str, Any]]] = []
+    for event in feed_events_only(care_events):
+        feed_at = parse_note_time(event.get("at"))
+        if feed_at is None or feed_at >= stamp:
+            continue
+        prior.append((feed_at, event))
+    if not prior:
+        return None
+    prior.sort(key=lambda item: item[0])
+    return prior[-1][1]
+
+
+def format_feed_before_label(
+    moment: datetime,
+    care_events: list[dict[str, Any]] | None,
+    tz,
+) -> str:
+    from app.oxygen_dip_labels import FEED_BEFORE_LABEL, FEED_BEFORE_NONE
+    from app.oxygen_dips import format_clock
+
+    feed = last_feed_before(moment, care_events)
+    if feed is None:
+        return FEED_BEFORE_NONE
+    feed_at = parse_note_time(feed.get("at"))
+    if feed_at is None:
+        return FEED_BEFORE_NONE
+    start_clock = format_clock(feed_at, tz)
+    duration_min = feed.get("duration_min")
+    window = start_clock
+    if duration_min is not None:
+        try:
+            feed_end = feed_at + timedelta(minutes=float(duration_min))
+            window = f"{start_clock}-{format_clock(feed_end, tz)}"
+        except (TypeError, ValueError):
+            window = start_clock
+    minutes = int((_as_utc(moment) - feed_at).total_seconds() // 60)
+    return FEED_BEFORE_LABEL.format(window=window, minutes=minutes)
+
+
+def format_related_note(note: dict[str, Any], tz) -> str:
+    from app.oxygen_dips import format_clock
+
+    stamp = parse_note_time(note.get("at"))
+    clock = format_clock(stamp, tz) if stamp is not None else ""
+    text = str(note.get("note") or "").strip()
+    offset = str(note.get("offset_label") or "").strip()
+    bits = [part for part in (clock, text, offset) if part]
+    return " · ".join(bits)
 
 
 def notes_payload(notes: list[dict[str, Any]]) -> list[dict[str, Any]]:

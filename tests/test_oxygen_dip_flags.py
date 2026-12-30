@@ -178,9 +178,28 @@ def test_handling_rule_flags_nappy_note_and_keeps_unrelated_notes_clear():
         [{"kind": "Dip note", "at": dip.start_at.isoformat(), "note": "Settled after a startle"}],
         matched_notes=[{"note": "Settled after a startle"}],
     )
+    feeding = flag_handling_overlap(
+        dip,
+        [{"kind": "Dip note", "at": dip.start_at.isoformat(), "note": "Burping after feed"}],
+        matched_notes=[{"note": "Burping after feed"}],
+    )
+    bottle = flag_handling_overlap(
+        dip,
+        [{"kind": "Feeding", "at": dip.start_at.isoformat(), "note": "bottle 60 ml"}],
+        matched_notes=[],
+    )
+    power = flag_handling_overlap(
+        dip,
+        [{"kind": "Dip note", "at": dip.start_at.isoformat(), "note": "electricity came back on so reading might not be accurate"}],
+        matched_notes=[{"note": "electricity came back on so reading might not be accurate"}],
+    )
     assert handling is not None
     assert handling.rule == SUSPECT_RULE_HANDLING
     assert quiet is None
+    assert feeding is None
+    assert bottle is None
+    assert power is not None
+    assert power.rule == SUSPECT_RULE_HANDLING
 
 
 def test_flags_never_drop_the_stretch_from_the_report():
