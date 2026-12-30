@@ -311,9 +311,13 @@ def test_johannesburg_day_bounds_and_clock_stay_on_sast():
     assert format_clock(stamp, tz) == "00:30:00"
     assert "Africa/Johannesburg" in timezone_label(tz)
     assert "UTC+02:00" in timezone_label(tz)
-    fallback = resolve_report_timezone("Not/A_Zone")
-    assert fallback == datetime.now().astimezone().tzinfo
-    assert resolve_report_timezone(None) == datetime.now().astimezone().tzinfo
+    fallback = resolve_report_timezone(
+        "Not/A_Zone", {"timezone": "Africa/Johannesburg"}
+    )
+    assert fallback == ZoneInfo("Africa/Johannesburg")
+    assert resolve_report_timezone(
+        None, {"timezone": "Africa/Johannesburg"}
+    ) == ZoneInfo("Africa/Johannesburg")
     johannesburg = ZoneInfo("Africa/Johannesburg")
     assert timezone_label(johannesburg).startswith("Africa/Johannesburg")
 

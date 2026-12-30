@@ -616,8 +616,16 @@ SHELL_JS = """<script>
       // so keep the stored offset current whenever a report time is set.
       var accountPrefs = (account && account.dashboard_preferences) || {};
       var tzNow = -new Date().getTimezoneOffset();
-      if (!window.OWLET_SHARE_MODE && accountPrefs.readiness_report_time && accountPrefs.tz_offset_minutes !== tzNow) {
-        patchSelectedAccount({ dashboard_preferences: { tz_offset_minutes: tzNow } });
+      var browserZone = '';
+      try { browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (err) { browserZone = ''; }
+      if (!window.OWLET_SHARE_MODE && (
+        accountPrefs.tz_offset_minutes !== tzNow ||
+        (browserZone && accountPrefs.browser_timezone !== browserZone) ||
+        (accountPrefs.readiness_report_time && accountPrefs.tz_offset_minutes !== tzNow)
+      )) {
+        var zonePatch = { tz_offset_minutes: tzNow };
+        if (browserZone) zonePatch.browser_timezone = browserZone;
+        patchSelectedAccount({ dashboard_preferences: zonePatch });
       }
       var saved = account && account.dashboard_preferences && account.dashboard_preferences.theme;
       if (saved && saved !== currentSetting()) { localStorage.setItem('owletTheme', saved); applyTheme(saved); }

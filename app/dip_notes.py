@@ -433,11 +433,9 @@ def dip_note_push_body(
     tz: tzinfo,
 ) -> str:
     clock = format_clock(start_at, tz)
-    local = _as_utc(start_at).astimezone(tz)
-    clock_short = local.strftime("%H:%M")
     return (
         "Annotation prompt, not an alarm. "
-        f"{clock_short} ({clock}) · lowest {float(lowest_oxygen):.0f}% · "
+        f"{clock} · lowest {float(lowest_oxygen):.0f}% · "
         f"Single dip, {int(duration_seconds)} s. "
         "Tap to add a note. The Owlet Base Station remains the alarm."
     )

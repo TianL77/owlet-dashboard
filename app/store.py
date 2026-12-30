@@ -1744,7 +1744,9 @@ class ReadingStore:
         if converted is not None:
             event["amount_ml"] = converted
             event["amount_unit"] = FEED_VOLUME_UNIT_ML
-        return enrich_feed_event(event)
+        from app.config import display_timezone
+
+        return enrich_feed_event(event, tz=display_timezone())
 
     async def get_oxygen_challenges(
         self,

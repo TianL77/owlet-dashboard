@@ -20,7 +20,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any, Literal
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.analytics import (
     DEFAULT_O2_CRITICAL,
@@ -173,19 +172,14 @@ def format_sleep_state_summary(seconds_by_state: dict[str, int]) -> str:
     return ", ".join(f"{label} {seconds}s" for label, seconds in present)
 
 
-def server_local_timezone() -> tzinfo:
-    local = datetime.now().astimezone().tzinfo
-    return local if local is not None else UTC
+def resolve_report_timezone(name: str | None, prefs: dict | None = None) -> tzinfo:
+    """Honor a browser IANA zone; otherwise use the dashboard display timezone."""
+    from app.config import display_timezone, zoneinfo_from_name
 
-
-def resolve_report_timezone(name: str | None) -> tzinfo:
-    """Honor a browser IANA zone; otherwise use the server's local timezone."""
-    if isinstance(name, str) and name.strip():
-        try:
-            return ZoneInfo(name.strip())
-        except (KeyError, ValueError, ZoneInfoNotFoundError):
-            pass
-    return server_local_timezone()
+    requested = zoneinfo_from_name(name)
+    if requested is not None:
+        return requested
+    return display_timezone(prefs)
 
 
 @dataclass

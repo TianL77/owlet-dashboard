@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from typing import Any, Literal
 
 from app.models import HISTORY_SOURCE, OwletReading
@@ -312,6 +312,19 @@ def _bucket_start(dt: datetime, bucket: Bucket) -> datetime:
     if bucket == "day":
         return dt.replace(hour=0, minute=0, second=0, microsecond=0)
     raise ValueError(f"Unsupported bucket: {bucket}")
+
+
+def relabel_rollups(rows: list[dict[str, Any]], tz: tzinfo) -> list[dict[str, Any]]:
+    """Rewrite bucket labels in the display zone. Bucket starts stay as stored."""
+    labeled = []
+    for row in rows:
+        item = dict(row)
+        start = datetime.fromisoformat(str(row["bucket_start"]))
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=UTC)
+        item["bucket_label"] = _bucket_label(start.astimezone(tz), row["bucket"])
+        labeled.append(item)
+    return labeled
 
 
 def _bucket_label(dt: datetime, bucket: Bucket) -> str:

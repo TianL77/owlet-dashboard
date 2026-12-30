@@ -12,7 +12,6 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path as FilePath
 from typing import Literal
 from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Body, Depends, FastAPI, Form, HTTPException, Path, Query, Request
 from fastapi.responses import (
@@ -30,12 +29,18 @@ from app.analytics import (
     O2_THRESHOLD_MIN,
     build_insights,
     build_rollups,
+    relabel_rollups,
     resolve_o2_thresholds,
 )
 from app.auth_routes import SESSION_COOKIE, current_user, require_user
 from app.auth_routes import router as auth_router
 from app.auth_store import AuthStore
-from app.config import Settings
+from app.config import (
+    BROWSER_TIMEZONE_PREF,
+    Settings,
+    display_timezone,
+    zoneinfo_from_name,
+)
 from app.dashboard import render_dashboard
 from app.demo import DESKTOP_ORIGIN, DesktopSampleHost
 from app.dip_notes import (
@@ -60,6 +65,7 @@ from app.feed_window import (
     normalize_feed_write,
     parse_feed_duration_min,
     parse_feed_time,
+    relabel_feed_events,
 )
 from app.mini_page import mini_page
 from app.night_page import render_night_page
@@ -1155,7 +1161,12 @@ def create_app(
             rollup_cache[key] = (now_monotonic, payload)
             while len(rollup_cache) > 64:
                 rollup_cache.pop(next(iter(rollup_cache)))
-        return JSONResponse(payload, headers={"Cache-Control": "private, max-age=30"})
+        prefs = await _prefs_for(user, ids)
+        labeled = {
+            "bucket": payload["bucket"],
+            "rollups": relabel_rollups(payload["rollups"], display_timezone(prefs)),
+        }
+        return JSONResponse(labeled, headers={"Cache-Control": "private, max-age=30"})
 
     @app.get("/share/{token}/api/rollups")
     async def shared_rollups(
@@ -1172,9 +1183,13 @@ def create_app(
             hours=hours, limit=300_000, device_serial=device, account_ids=ids
         )
         rows = await store.exclude_challenge_readings(rows, account_ids=ids)
+        prefs = await _prefs_for_ids(ids)
         return {
             "bucket": bucket,
-            "rollups": build_rollups(rows, bucket=bucket, o2_warn=o2_warn, o2_critical=o2_critical),
+            "rollups": relabel_rollups(
+                build_rollups(rows, bucket=bucket, o2_warn=o2_warn, o2_critical=o2_critical),
+                display_timezone(prefs),
+            ),
         }
 
 
@@ -1503,7 +1518,7 @@ def create_app(
         tz_name: str | None,
         min_duration_seconds: int,
     ) -> Response:
-        tz = resolve_report_timezone(tz_name)
+        tz = resolve_report_timezone(tz_name, prefs)
         extracted_at = datetime.now(tz)
         today = extracted_at.date()
         if date_value:
@@ -1744,10 +1759,10 @@ def create_app(
         account: int | None = Query(default=None, ge=1),
         user: dict = Depends(require_user),
     ):
-        events = await store.get_care_events(
-            hours=hours, limit=limit, account_ids=await _scope(user, account)
-        )
-        return {"events": events}
+        ids = await _scope(user, account)
+        events = await store.get_care_events(hours=hours, limit=limit, account_ids=ids)
+        prefs = await _prefs_for(user, ids)
+        return {"events": relabel_feed_events(events, display_timezone(prefs))}
 
     @app.get("/share/{token}/api/events")
     async def shared_care_events(
@@ -1757,10 +1772,10 @@ def create_app(
         account: int | None = Query(default=None, ge=1),
     ):
         _require_share_token(token, settings)
-        events = await store.get_care_events(
-            hours=hours, limit=limit, account_ids=await _share_scope(account)
-        )
-        return {"events": events}
+        ids = await _share_scope(account)
+        events = await store.get_care_events(hours=hours, limit=limit, account_ids=ids)
+        prefs = await _prefs_for_ids(ids)
+        return {"events": relabel_feed_events(events, display_timezone(prefs))}
 
     @app.post("/api/events")
     async def create_care_event(
@@ -1840,6 +1855,8 @@ def create_app(
             )
         except (ValueError, OverflowError) as exc:   # Overflow: a moment UTC cannot hold
             raise HTTPException(status_code=400, detail="Invalid timestamp") from exc
+        prefs = await _prefs_for(user, ids)
+        relabel_feed_events([event], display_timezone(prefs))
         return {"event": event}
 
     @app.patch("/api/events/{event_id}")
@@ -1953,6 +1970,8 @@ def create_app(
             raise HTTPException(status_code=400, detail="Invalid timestamp") from exc
         if event is None:
             raise HTTPException(status_code=404, detail="Event not found")
+        prefs = await _prefs_for(user, ids)
+        relabel_feed_events([event], display_timezone(prefs))
         return {"event": event}
 
     @app.delete("/api/events/{event_id}")
@@ -2212,13 +2231,14 @@ def _public_dashboard_preferences_patch(value: object) -> dict[str, object] | No
         raw_tz = value.get("timezone")
         if raw_tz in (None, "", "auto"):
             allowed["timezone"] = None
-        elif isinstance(raw_tz, str) and len(raw_tz) <= 64:
-            try:
-                ZoneInfo(raw_tz)
-            except (KeyError, ValueError, ZoneInfoNotFoundError):
-                pass
-            else:
-                allowed["timezone"] = raw_tz
+        elif zoneinfo_from_name(raw_tz) is not None:
+            allowed["timezone"] = raw_tz.strip()
+    if BROWSER_TIMEZONE_PREF in value:
+        raw_browser = value.get(BROWSER_TIMEZONE_PREF)
+        if raw_browser in (None, ""):
+            allowed[BROWSER_TIMEZONE_PREF] = None
+        elif zoneinfo_from_name(raw_browser) is not None:
+            allowed[BROWSER_TIMEZONE_PREF] = str(raw_browser).strip()
     return allowed
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from datetime import UTC, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any
@@ -8,18 +9,72 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Dashboard timezone setting, then the browser zone saved while Auto is selected.
+ACCOUNT_TIMEZONE_PREF = "timezone"
+BROWSER_TIMEZONE_PREF = "browser_timezone"
+DEVICE_OFFSET_PREF = "tz_offset_minutes"
+DISPLAY_TIMEZONE_ENV = "OWLET_DISPLAY_TIMEZONE"
+TIMEZONE_NAME_MAX_CHARS = 64
+TZ_OFFSET_MINUTES_MIN = -840
+TZ_OFFSET_MINUTES_MAX = 840
+
+
+def zoneinfo_from_name(name: object) -> ZoneInfo | None:
+    """Return an IANA zone, or None when the name is missing or unknown."""
+    if not isinstance(name, str):
+        return None
+    cleaned = name.strip()
+    if not cleaned or len(cleaned) > TIMEZONE_NAME_MAX_CHARS:
+        return None
+    try:
+        return ZoneInfo(cleaned)
+    except (KeyError, ValueError, ZoneInfoNotFoundError):
+        return None
+
+
+def configured_display_timezone() -> ZoneInfo | None:
+    """Install-wide display zone from OWLET_DISPLAY_TIMEZONE, when it is set."""
+    return zoneinfo_from_name(os.environ.get(DISPLAY_TIMEZONE_ENV))
+
+
+def _saved_offset(prefs: dict[str, Any]) -> tzinfo | None:
+    offset = prefs.get(DEVICE_OFFSET_PREF)
+    if isinstance(offset, bool) or not isinstance(offset, (int, float)):
+        return None
+    if not TZ_OFFSET_MINUTES_MIN <= offset <= TZ_OFFSET_MINUTES_MAX:
+        return None
+    return timezone(timedelta(minutes=int(offset)))
+
+
+def display_timezone(prefs: dict[str, Any] | None = None) -> tzinfo:
+    """Zone for user-facing clocks: dashboard setting, saved device zone, then env.
+
+    Stored timestamps stay UTC. This only chooses how a clock is rendered.
+    The fallback is the configured IANA zone, never the server's local clock.
+    """
+    prefs = prefs or {}
+    for key in (ACCOUNT_TIMEZONE_PREF, BROWSER_TIMEZONE_PREF):
+        zone = zoneinfo_from_name(prefs.get(key))
+        if zone is not None:
+            return zone
+    offset = _saved_offset(prefs)
+    if offset is not None:
+        return offset
+    configured = configured_display_timezone()
+    if configured is not None:
+        return configured
+    return UTC
+
 
 def account_timezone(prefs: dict[str, Any]) -> tzinfo:
     """Use the configured time zone, then the saved device offset, then UTC."""
-    name = prefs.get("timezone")
-    if isinstance(name, str) and name:
-        try:
-            return ZoneInfo(name)
-        except (KeyError, ValueError, ZoneInfoNotFoundError):
-            pass
-    offset = prefs.get("tz_offset_minutes")
-    if isinstance(offset, (int, float)) and -840 <= offset <= 840:
-        return timezone(timedelta(minutes=int(offset)))
+    name = prefs.get(ACCOUNT_TIMEZONE_PREF)
+    zone = zoneinfo_from_name(name)
+    if zone is not None:
+        return zone
+    offset = _saved_offset(prefs)
+    if offset is not None:
+        return offset
     return UTC
 
 
@@ -46,6 +101,9 @@ class Settings(BaseSettings):
     history_backfill_interval_hours: float = Field(
         default=24, alias="HISTORY_BACKFILL_INTERVAL_HOURS"
     )
+    # IANA zone for server-rendered clocks when the dashboard timezone is Auto
+    # and no device zone has been saved yet. Never the container clock.
+    display_timezone: str | None = Field(default=None, alias="OWLET_DISPLAY_TIMEZONE")
 
     # Opt-in Web Push for device/technical events; see app/push.py. The contact
     # is the VAPID "sub" claim (mailto: or https: URL) push services require.

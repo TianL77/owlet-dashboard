@@ -351,7 +351,7 @@ def feed_units_boot_script() -> str:
     }};
   }};
   window.owletFormatFeedWindow = function (feed) {{
-    // Format in the browser's local time; the API label is built in UTC.
+    // Format in the browser's local time. The API label uses the dashboard display zone.
     var windowInfo = window.owletFeedWindow(feed);
     if (!windowInfo) return '';
     var prefix = units.windowLabelPrefix || 'Feed';

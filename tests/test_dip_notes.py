@@ -90,6 +90,20 @@ def test_push_body_is_an_annotation_prompt_not_an_alarm():
     assert DIP_NOTE_PUSH_TITLE.startswith("Add a note")
 
 
+def test_annotation_prompt_renders_johannesburg_clock_once():
+    start_at = datetime(2026, 12, 30, 11, 16, 12, tzinfo=UTC)
+    body = dip_note_push_body(
+        start_at=start_at,
+        lowest_oxygen=89,
+        duration_seconds=10,
+        tz=ZoneInfo("Africa/Johannesburg"),
+    )
+    assert "13:16:12" in body
+    assert "11:16" not in body
+    assert "13:16 (" not in body
+    assert body.count("13:16:12") == 1
+
+
 def test_push_settings_use_named_defaults_and_reject_out_of_range_values():
     defaults = resolve_dip_note_push_settings({})
     assert defaults["enabled"] is True
@@ -462,6 +476,23 @@ async def test_live_stretch_sends_one_annotation_prompt_with_deep_link(push_bund
     assert payload["url"].startswith("/?")
     assert payload["actions"][0]["title"] == "Add note"
     assert payload["tag"].startswith("owlet-dip-")
+
+
+@pytest.mark.asyncio
+async def test_live_annotation_prompt_uses_dashboard_timezone(push_bundle):
+    await push_bundle["store"].update_account_preferences(
+        push_bundle["account"]["id"],
+        dashboard_preferences={"timezone": "Africa/Johannesburg"},
+    )
+    start = datetime(2026, 12, 30, 11, 16, 12, tzinfo=UTC)
+    last = await _store_stretch(
+        push_bundle["store"], push_bundle["account"]["id"], start, samples=3
+    )
+    await _prompt(push_bundle, last)
+    body = push_bundle["transport"].sent[0][1]["body"]
+    assert "13:16:12" in body
+    assert "11:16" not in body
+    assert "13:16 (" not in body
 
 
 @pytest.mark.asyncio
