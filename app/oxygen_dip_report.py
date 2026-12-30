@@ -1021,8 +1021,6 @@ def _draw_logged_feeds(pdf: _DipReportPDF, report: dict[str, Any], tz: tzinfo) -
         amount = format_feed_event_amount(event) or "-"
         thickener = format_thickener(event) or "-"
         summary = format_feed_event_summary({**event, "note": ""}) or str(event.get("method") or "feed")
-        if thickener != "-":
-            summary = f"{summary} · {thickener}"
         note = " ".join(str(event.get("note") or "").split()) or "-"
         rows.append((window_label, summary, amount, thickener, note))
     headers = ("Feed", "What", PDF_FEED_AMOUNT_HEADER, "Thickener", "Note")

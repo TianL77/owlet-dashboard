@@ -1384,7 +1384,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       return feeds.map(f => {
         const day = new Date(f.x).toDateString() === new Date().toDateString()
           ? '' : new Date(f.x).toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ';
-        const windowLabel = window.owletFormatFeedWindow ? window.owletFormatFeedWindow(f) : `${day}${fmtClock(new Date(f.x))}`;
+        const windowLabel = day + (window.owletFormatFeedWindow ? window.owletFormatFeedWindow(f) : fmtClock(new Date(f.x)));
         const inProgress = window.owletFeedWindow && window.owletFeedWindow(f) && window.owletFeedWindow(f).inProgress;
         return `<div class="row feed-history-row${inProgress ? ' in-progress' : ''}" ${SHARE_MODE ? '' : `data-feed-edit="${f.id}"`}>
           <span>${esc(windowLabel)}</span>
