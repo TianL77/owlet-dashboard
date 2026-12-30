@@ -48,6 +48,7 @@ from app.dip_notes import (
     NOTE_MAX_CHARS,
     attach_notes_to_dip_dicts,
     parse_dip_note_text,
+    sanitize_dip_note_snapshot,
 )
 from app.feed_units import (
     parse_feed_amount_ml,
@@ -1736,12 +1737,19 @@ def create_app(
             raise HTTPException(status_code=400, detail="Link an Owlet account first")
         dip_start_at = payload.get("dip_start_at")
         dip_end_at = payload.get("dip_end_at")
+        note_at = at if isinstance(at, str) and at else datetime.now(timezone.utc)
+        if kind == CARE_EVENT_DIP_NOTE_KIND:
+            dip_start_at, dip_end_at = sanitize_dip_note_snapshot(
+                note_at=note_at,
+                dip_start_at=dip_start_at,
+                dip_end_at=dip_end_at,
+            )
         if kind == CARE_EVENT_DIP_NOTE_KIND and not note.strip():
             raise HTTPException(status_code=400, detail="note is required")
         try:
             event = await store.create_care_event(
                 account_id=ids[0],
-                at=at if isinstance(at, str) and at else datetime.now(timezone.utc),
+                at=note_at,
                 kind=kind,
                 note=note,
                 method=method,
@@ -1770,6 +1778,26 @@ def create_app(
         at = payload.get("at")
         dip_start_at = payload.get("dip_start_at")
         dip_end_at = payload.get("dip_end_at")
+        snapshot_in_payload = "dip_start_at" in payload or "dip_end_at" in payload
+        time_in_payload = isinstance(at, str) and bool(at)
+        clear_dip_window = False
+        if existing.get("kind") == CARE_EVENT_DIP_NOTE_KIND and (
+            snapshot_in_payload or time_in_payload
+        ):
+            snapshot_start = (
+                dip_start_at
+                if isinstance(dip_start_at, str)
+                else existing.get("dip_start_at")
+            )
+            snapshot_end = (
+                dip_end_at if isinstance(dip_end_at, str) else existing.get("dip_end_at")
+            )
+            dip_start_at, dip_end_at = sanitize_dip_note_snapshot(
+                note_at=at if time_in_payload else existing.get("at"),
+                dip_start_at=snapshot_start,
+                dip_end_at=snapshot_end,
+            )
+            clear_dip_window = dip_start_at is None and dip_end_at is None
         try:
             next_note = (
                 None
@@ -1788,6 +1816,7 @@ def create_app(
                 note=next_note,
                 dip_start_at=dip_start_at if isinstance(dip_start_at, str) else None,
                 dip_end_at=dip_end_at if isinstance(dip_end_at, str) else None,
+                clear_dip_window=clear_dip_window,
             )
         except (ValueError, OverflowError) as exc:
             raise HTTPException(status_code=400, detail="Invalid timestamp") from exc

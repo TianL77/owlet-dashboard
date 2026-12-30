@@ -330,7 +330,7 @@ async def test_pdf_includes_matched_and_unmatched_notes_without_changing_columns
     text = response.content.decode("latin-1", errors="ignore")
     assert "Note:" in text
     assert "Burping after feed" in text
-    assert "Care notes" in text
+    assert "Care note" in text
     assert "spit up later" in text
     summary = notes_bundle["client"].get(
         "/api/reports/oxygen-dips.pdf",
@@ -342,7 +342,7 @@ async def test_pdf_includes_matched_and_unmatched_notes_without_changing_columns
     )
     assert summary.status_code == 200
     summary_text = summary.content.decode("latin-1", errors="ignore")
-    assert "Care notes" in summary_text or "Note:" in summary_text
+    assert "Care note" in summary_text or "Note:" in summary_text or "Burping after feed" in summary_text
 
 
 def test_build_dip_report_keeps_unmatched_notes_on_the_day():

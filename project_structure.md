@@ -16,7 +16,8 @@ Owlet Dashboard is a FastAPI app with a browser UI and an optional Tauri desktop
 - `app/oxygen_dip_summary.py` — episode grouping, feed-cycle buckets, sleep-state tables
 - `app/oxygen_dip_flags.py` — deterministic suspect-reading flags; stretches stay in the report
 - `app/oxygen_dip_findings.py` — glanceable key findings, credible-event rows, detail sentences, compact glossary, feed-cycle source note
-- `app/oxygen_dip_report.py` — doctor-ready PDF layout, wrapping tables, labelled event traces, dip notes
+- `app/oxygen_dip_labels.py` — plain-language PDF and dashboard labels, Inactive glossary sentence, compact graph layout constants
+- `app/oxygen_dip_report.py` — doctor-ready PDF layout, wrapping tables, compact combined dip graphs, inline notes and feeds
 - `app/analytics.py` — shared O2 thresholds and sleep-state labels
 - `app/poller.py` — live collector, including annotation prompts for live O2 stretches
 - `app/push.py` / `app/push_store.py` / `app/pwa.py` — Web Push delivery, device categories, notification click targets
@@ -27,11 +28,11 @@ Live stretches open on a quiet sample below the warning threshold. Motion sample
 
 The daily PDF uses logged `care_events` of kind `Feeding` when present. Otherwise it falls back to estimated 3-hour local anchors and labels that fallback on the page. The feed-cycle header names the logged feeds and the report time range, and states that only the three hours after each logged feed are included. Logged feeds are listed with millilitre amounts and the full feed note; a nursing event may also carry a bottle top-up in `amount_ml` and optional thickener fields. Feed notes are free text in a growing textarea. Quick phrases append to that text. The API rejects notes over `FEED_NOTE_MAX_CHARS` and never silently truncates them.
 
-Page 1 of both the daily full report and the `>=45s` summary starts with a compact **At a glance** block, a credible-events mini-table, a one-line suspect summary, terse caveats, a one-line disclaimer, and a compact sleep-state glossary. Full **Findings detail** sentences follow later in the report. Last-feed wording and the "within 3 hours" count only consider feeds before the dip. Inactive is Owlet sleep-state code 0. Suspect-reading flags mark frozen vitals, a start soon after charging/offline/missing vitals, long flat low stretches with heavy movement, implausible heart-rate jumps, and parent notes that indicate handling. Flagged stretches stay in the tables. Headline metrics are shown as recorded and again excluding suspect stretches.
+Page 1 of both the daily full report and the `>=45s` summary is the compact **At a glance** block, a credible-events table ranked by duration then lowest O2, nearby notes and last feed before, a one-line suspect summary, caveats, disclaimer, and a glossary that only explains **Inactive**. The summary then lists every long dip on a compact table with the suspect reason and nearby notes/feeds, then compact graphs. The daily report groups dips into episodes, draws graphs only for notable episodes, and puts the raw-dip table in an appendix. Last-feed wording only considers feeds before the dip. Inactive means the sock was reading but Owlet did not report a clear sleep stage. Suspect-reading flags mark frozen vitals, a start soon after charging/offline/missing vitals, long flat low stretches with heavy movement, implausible heart-rate jumps, and parent notes that indicate handling such as a sock refit, nappy change, or power return. Feeding, bottle, burping, and spit-up notes stay as care context. Flagged stretches stay in the tables. Headline metrics are shown as recorded and again excluding suspect stretches.
 
-Dip notes added from Today or Tonight resolve the real raw stretch through `/api/oxygen-dips/window` so `at`, `dip_start_at`, and `dip_end_at` use second-level start times rather than 5-minute rollup bucket starts. Existing note rows are left unchanged; the note editor can correct a stored time.
+Dip notes added from Today or Tonight resolve the real raw stretch through `/api/oxygen-dips/window` so `at`, `dip_start_at`, and `dip_end_at` use second-level start times rather than 5-minute rollup bucket starts. A lookup ignores dips farther than 120 seconds unless the windows overlap. New writes drop a 5- or 10-minute bucket snapshot, or a snapshot farther than 120 seconds from the note time. Existing note rows are left unchanged until a later write that includes the time or snapshot; the note editor can correct a stored time.
 
-Dip notes are stored as `care_events` with kind `Dip note`. Each note keeps a clock time in `at`, plus optional `dip_start_at` / `dip_end_at` snapshots. Matching prefers an overlapping stretch, then the nearest stretch within 120 seconds. Notes that match nothing still appear on the day view and PDF.
+Dip notes are stored as `care_events` with kind `Dip note`. Each note keeps a clock time in `at`, plus optional `dip_start_at` / `dip_end_at` snapshots. Dashboard matching prefers an overlapping stretch, then the nearest stretch within 120 seconds. PDF tables relate a note from 10 minutes before a dip or episode through 5 minutes after, and show the offset. Notes that match nothing still appear inline in time order.
 
 Live annotation prompts reuse Web Push. They fire after a live stretch lasts at least the account minimum (default 10 seconds), reuse one notification tag as the stretch grows, and honour a cooldown before a new stretch can prompt again. The copy is labelled as an annotation prompt; the Owlet Base Station remains the alarm.
 
@@ -41,6 +42,7 @@ Live annotation prompts reuse Web Push. They fire after a live stretch lasts at 
 - `tests/test_oxygen_dip_summary.py` — episodes, feed cycles, sleep states, imported-row exclusion
 - `tests/test_oxygen_dip_flags.py` — suspect-reading rules and as-is vs excluding-suspect metrics
 - `tests/test_oxygen_dip_findings.py` — glanceable key findings, last-feed-before wording, glossary, PDF page-1 labels
+- `tests/test_oxygen_dip_plain_language.py` — plain PDF labels, note offsets, relate window, bucket-snapshot writes, credible ranking, compact layout
 - `tests/test_feed_notes.py` — feed-note length, no silent truncation, PDF note wrapping, share-mode write protection
 - `tests/test_oxygen_dip_pdf.py` — PDF generation, layout labels, timezone handling
 - `tests/test_dip_notes.py` — note matching, CRUD, PDF notes, share-mode protection, annotation-prompt trigger/dedupe/cooldown/deep link
