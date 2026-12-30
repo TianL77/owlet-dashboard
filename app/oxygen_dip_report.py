@@ -59,23 +59,6 @@ from app.oxygen_dip_labels import (
     COMPACT_LABEL_MIN_GAP_MM,
     DAILY_GRAPHS_PER_PAGE,
     GRAPH_SECTION_MIN_SPACE_MM,
-    O2_AXIS_MAJOR_STEP_PERCENT,
-    O2_AXIS_MINOR_STEP_PERCENT,
-    PDF_LEGEND_TEXT_COLOR,
-    PDF_AXIS_LABEL_MIN_GAP_MM,
-    PDF_AXIS_TARGET_MAX_LABELS,
-    PDF_HR_AXIS_PAD_BPM,
-    PDF_HR_AXIS_STEP_BPM,
-    PDF_HR_AXIS_WIDE_STEP_BPM,
-    PDF_HR_AXIS_WIDER_STEP_BPM,
-    PDF_MOVE_AXIS_PAD,
-    PDF_MOVE_AXIS_STEPS,
-    PDF_O2_LABEL_CROWDED_STEP_PERCENT,
-    PDF_O2_LABEL_MIN_GAP_MM,
-    PDF_O2_LABEL_STEP_PERCENT,
-    PDF_SUMMARY_STRETCH_COUNT_LABEL,
-    LABEL_AFTER_FEED,
-    LABEL_DIP_COUNT,
     LABEL_DURATION,
     LABEL_FEED,
     LABEL_HEART_RATE_AT_LOWEST,
@@ -94,16 +77,30 @@ from app.oxygen_dip_labels import (
     LABEL_TIME_SINCE_PREVIOUS_DIP,
     LABEL_TIME_TO_RECOVER,
     NOTABLE_EPISODE_MIN_SECONDS,
+    O2_AXIS_MAJOR_STEP_PERCENT,
+    O2_AXIS_MINOR_STEP_PERCENT,
     PDF_APPENDIX_TITLE,
+    PDF_AXIS_LABEL_MIN_GAP_MM,
+    PDF_AXIS_TARGET_MAX_LABELS,
     PDF_EPISODE_TABLE_TITLE,
     PDF_GRAPH_SECTION_TITLE,
+    PDF_HR_AXIS_PAD_BPM,
+    PDF_HR_AXIS_STEP_BPM,
+    PDF_HR_AXIS_WIDE_STEP_BPM,
+    PDF_HR_AXIS_WIDER_STEP_BPM,
+    PDF_LEGEND_TEXT_COLOR,
     PDF_LONG_DIP_TABLE_TITLE,
+    PDF_MOVE_AXIS_PAD,
+    PDF_MOVE_AXIS_STEPS,
+    PDF_O2_LABEL_CROWDED_STEP_PERCENT,
+    PDF_O2_LABEL_MIN_GAP_MM,
+    PDF_O2_LABEL_STEP_PERCENT,
     PDF_RAW_DIP_APPENDIX_TITLE,
     PDF_SUMMARY_RANKING_NOTE,
+    PDF_SUMMARY_STRETCH_COUNT_LABEL,
     SUMMARY_GRAPHS_PER_PAGE,
     count_noun,
     seconds_below_critical_label,
-    seconds_below_warn_label,
     seconds_below_warn_per_hour_label,
     time_below_critical_label,
     time_below_warn_label,
@@ -114,14 +111,14 @@ from app.oxygen_dip_time_axis import (
     PDF_TIME_AXIS_LABEL_ROW_MM,
     PDF_TIME_AXIS_ROTATED_LABEL_ROW_MM,
     PDF_TIME_FULL_LABEL_FONT_SIZE,
+    PDF_TIME_SHORT_LABEL_COLOR,
     PDF_TIME_SHORT_LABEL_FONT_SIZE,
     PDF_TIME_SHORT_LABEL_ROTATION_DEG,
-    choose_episode_label_step_seconds,
     episode_graph_window,
-    format_episode_tick_label,
     format_episode_time_caption,
     is_full_clock_tick,
     iter_aligned_ticks,
+    plan_episode_time_labels,
 )
 from app.oxygen_dips import (
     BACKFILL_AVERAGE_WINDOW_SECONDS,
@@ -1103,38 +1100,35 @@ def draw_dip_overlay_chart(
     short_label_width = pdf.get_string_width(":05")
     pdf.set_font("Helvetica", "B", PDF_TIME_FULL_LABEL_FONT_SIZE)
     full_label_width = pdf.get_string_width("00:00:00")
-    label_step, rotate_short_labels = choose_episode_label_step_seconds(
-        window_seconds,
-        width,
+    window_start = datetime.fromtimestamp(t0, tz=UTC)
+    window_end = datetime.fromtimestamp(t1, tz=UTC)
+    label_step, rotate_short_labels, time_labels = plan_episode_time_labels(
+        window_start,
+        window_end,
+        tz,
+        window_seconds=window_seconds,
+        plot_left_mm=left,
+        plot_width_mm=width,
         short_label_width_mm=short_label_width,
         full_label_width_mm=full_label_width,
     )
-    window_start = datetime.fromtimestamp(t0, tz=UTC)
-    window_end = datetime.fromtimestamp(t1, tz=UTC)
     for tick in iter_aligned_ticks(window_start, window_end, tz, EPISODE_GRAPH_GRID_SECONDS):
         x = x_of(tick.timestamp())
         major = is_full_clock_tick(tick, tz)
         pdf.set_draw_color(*PDF_TICK_COLOR)
         pdf.line(x, top + height, x, top + height + (1.6 if major else 0.9))
-    for tick in iter_aligned_ticks(window_start, window_end, tz, label_step):
-        x = x_of(tick.timestamp())
-        full_clock = is_full_clock_tick(tick, tz)
-        label = format_episode_tick_label(tick, tz, full_clock=full_clock)
-        if full_clock:
+    for item in time_labels:
+        if item.full_clock:
             pdf.set_font("Helvetica", "B", PDF_TIME_FULL_LABEL_FONT_SIZE)
             pdf.set_text_color(35, 35, 35)
-            text_width = pdf.get_string_width(label)
-            text_x = min(max(x - text_width / 2, pdf.l_margin), pdf.w - pdf.r_margin - text_width)
-            pdf.text(text_x, tick_y + 3.2, label)
+            pdf.text(item.x0_mm, tick_y + 3.2, item.label)
         else:
             pdf.set_font("Helvetica", size=PDF_TIME_SHORT_LABEL_FONT_SIZE)
-            pdf.set_text_color(90, 90, 90)
-            text_width = pdf.get_string_width(label)
-            if rotate_short_labels:
-                _draw_rotated_time_label(pdf, x, tick_y + 4.6, label)
+            pdf.set_text_color(*PDF_TIME_SHORT_LABEL_COLOR)
+            if item.rotated:
+                _draw_rotated_time_label(pdf, item.x_mm, tick_y + 4.2, item.label)
             else:
-                text_x = min(max(x - text_width / 2, pdf.l_margin), pdf.w - pdf.r_margin - text_width)
-                pdf.text(text_x, tick_y + 3.0, label)
+                pdf.text(item.x0_mm, tick_y + 3.0, item.label)
     label_row = (
         PDF_TIME_AXIS_ROTATED_LABEL_ROW_MM
         if rotate_short_labels

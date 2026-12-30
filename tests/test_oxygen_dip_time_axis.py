@@ -5,9 +5,19 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from fpdf import FPDF
+
 from app.models import OwletReading
+from app.oxygen_dip_report import (
+    PDF_AXIS_LEFT_GUTTER_MM,
+    PDF_AXIS_RIGHT_GUTTER_MM,
+    PDF_TRACE_WIDTH_MM,
+)
 from app.oxygen_dip_time_axis import (
     EPISODE_GRAPH_GRID_SECONDS,
+    PDF_TIME_FULL_LABEL_FONT_SIZE,
+    PDF_TIME_LABEL_GAP_MM,
+    PDF_TIME_SHORT_LABEL_FONT_SIZE,
     choose_episode_label_step_seconds,
     choose_episode_window_seconds,
     episode_graph_window,
@@ -15,6 +25,7 @@ from app.oxygen_dip_time_axis import (
     format_episode_time_caption,
     is_full_clock_tick,
     iter_aligned_ticks,
+    plan_episode_time_labels,
 )
 from app.oxygen_dips import RawOxygenDip, find_raw_oxygen_dips
 
@@ -92,8 +103,47 @@ def test_longer_window_keeps_five_second_grid_and_thins_labels():
         full_label_width_mm=12.5,
     )
     assert step > 5
-    assert rotate is False
+    assert rotate is True
     caption = format_episode_time_caption("SAST", 300, step)
     assert "5-min window" in caption
     assert "5 s gridlines" in caption
     assert f"labels every {step} s" in caption
+
+
+def _label_widths() -> tuple[float, float, float]:
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_font("Helvetica", size=PDF_TIME_SHORT_LABEL_FONT_SIZE)
+    short_width = pdf.get_string_width(":05")
+    pdf.set_font("Helvetica", "B", PDF_TIME_FULL_LABEL_FONT_SIZE)
+    full_width = pdf.get_string_width("10:32:00")
+    plot_width = PDF_TRACE_WIDTH_MM - PDF_AXIS_LEFT_GUTTER_MM - PDF_AXIS_RIGHT_GUTTER_MM
+    return short_width, full_width, plot_width
+
+
+def test_time_label_extents_do_not_overlap_on_standard_windows():
+    short_width, full_width, plot_width = _label_widths()
+    start = datetime(2026, 12, 28, 22, 31, 30, tzinfo=UTC)  # 00:31:30 SAST
+    for window_seconds in (120, 300, 600, 900):
+        end = start + timedelta(seconds=window_seconds)
+        _step, rotate, labels = plan_episode_time_labels(
+            start,
+            end,
+            TZ,
+            window_seconds=window_seconds,
+            plot_left_mm=PDF_AXIS_LEFT_GUTTER_MM,
+            plot_width_mm=plot_width,
+            short_label_width_mm=short_width,
+            full_label_width_mm=full_width,
+        )
+        assert rotate is True
+        assert labels
+        assert any(item.full_clock for item in labels)
+        for left, right in zip(labels, labels[1:], strict=False):
+            assert left.x1_mm + PDF_TIME_LABEL_GAP_MM <= right.x0_mm + 1e-6, (
+                window_seconds,
+                left.label,
+                right.label,
+                left.x1_mm,
+                right.x0_mm,
+            )
