@@ -701,7 +701,8 @@ RHYTHMS_SCRIPTS = """<script>
         const marks = list.map(f => {
           const title = `<title>${new Date(f.t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</title>`;
           if (f.method === 'nursing') {
-            const r = (3 + 3 * Math.min(1, (f.duration_min || 10) / 30)).toFixed(1);
+            const nurseMin = (window.owletFeedDurationMin && window.owletFeedDurationMin(f)) || f.duration_min || 10;
+            const r = (3 + 3 * Math.min(1, nurseMin / 30)).toFixed(1);
             return `<circle cx="${x(f.t).toFixed(1)}" cy="10" r="${r}" class="fm-nurse">${title}</circle>`;
           }
           if (f.method === 'solids') {

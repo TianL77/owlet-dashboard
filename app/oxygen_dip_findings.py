@@ -22,6 +22,7 @@ from app.oxygen_dip_flags import (
     dip_is_suspect,
     suspect_start_keys,
 )
+from app.feed_window import FEED_DURING_BUCKET_LABEL
 from app.oxygen_dip_labels import (
     GLOSSARY_INACTIVE_MEANING,
     GLOSSARY_INACTIVE_TERM,
@@ -134,8 +135,9 @@ def _fmt_seconds_short(value: int | None) -> str:
 
 
 def _count_noun(count: int, singular: str, plural: str | None = None) -> str:
-    word = singular if int(count) == 1 else (plural or f"{singular}s")
-    return f"{int(count)} {word}"
+    from app.oxygen_dip_labels import count_noun
+
+    return count_noun(count, singular, plural)
 
 
 def _join_clocks(clocks: list[str]) -> str:
@@ -383,6 +385,7 @@ def _top_post_feed_bucket(
         )
         for bucket in feed_cycle
         if float(bucket.get("monitored_minutes") or 0) > 0
+        and str(bucket.get("label") or "") != FEED_DURING_BUCKET_LABEL
     ]
     if not bucket_rates:
         return None
@@ -415,8 +418,9 @@ def _feed_pattern_sentence(
     clocks = [format_clock(feed, tz) for feed in feeds_in_day]
     sentences.append(
         f"The feed-cycle table is based on {_count_noun(len(feeds_in_day), 'logged feed')} from the "
-        f"care log ({_join_clocks(clocks)}). It only covers the "
-        f"{FEED_CYCLE_WINDOW_MINUTES // 60} hours after each of those feeds."
+        f"care log ({_join_clocks(clocks)}). Time during each feed is listed separately. "
+        f"After-feed rows start when the feed ends, or from the start when only a start was logged, "
+        f"and cover the {FEED_CYCLE_WINDOW_MINUTES // 60} hours after that point."
     )
     if len(feeds_in_day) < FINDINGS_FEW_FEEDS_COUNT:
         sentences.append(
@@ -960,12 +964,13 @@ def format_feed_cycle_source_note(
         clocks = [format_clock(feed, tz) for feed in feeds]
         return (
             "Logged feeds from the care log. "
-            f"Based on {len(feeds)} logged feed(s) "
+            f"Based on {_count_noun(len(feeds), 'logged feed')} "
             f"({_join_clocks(clocks)}), for {range_text}. "
-            f"Only monitored time in the {FEED_CYCLE_WINDOW_MINUTES // 60} hours after "
-            "each of those logged feeds is included. Time before the first logged feed, "
-            "and time more than 3 hours after a feed with no later logged feed, is left "
-            "out of this table."
+            "Time during each feed is its own row. After-feed rows start when the feed "
+            f"ends, or from the start when only a start was logged, and cover the "
+            f"{FEED_CYCLE_WINDOW_MINUTES // 60} hours after that point. "
+            "Time before the first logged feed, and time more than 3 hours after a feed "
+            "with no later logged feed, is left out of this table."
         )
     return (
         "No feeds were logged for this day. Feed-cycle rows use estimated 3-hour anchors "

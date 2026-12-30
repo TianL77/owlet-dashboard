@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
+from app.feed_window import feed_window_end_for_overlap, resolve_feed_window
 from app.dip_notes import (
     CARE_EVENT_DIP_NOTE_KIND,
     NOTE_MATCH_TOLERANCE_SECONDS,
@@ -362,14 +363,11 @@ def flag_handling_overlap(
             continue
         if start - pad <= moment <= end + pad:
             return SuspectFlag(SUSPECT_RULE_HANDLING, SUSPECT_REASON_HANDLING)
-        duration_min = event.get("duration_min")
-        if duration_min is None:
+        window = resolve_feed_window(event)
+        if window is None:
             continue
-        try:
-            feed_end = moment + timedelta(minutes=float(duration_min))
-        except (TypeError, ValueError):
-            continue
-        if moment <= end + pad and feed_end >= start - pad:
+        feed_end = feed_window_end_for_overlap(window)
+        if window.start_at <= end + pad and feed_end >= start - pad:
             return SuspectFlag(SUSPECT_RULE_HANDLING, SUSPECT_REASON_HANDLING)
     return None
 

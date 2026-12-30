@@ -15,6 +15,7 @@ from app.feed_units import (
     FEED_VOLUME_UNIT_ML,
     stored_amount_to_ml,
 )
+from app.feed_window import CARE_EVENT_ENDS_AT_COLUMN, enrich_feed_event
 from app.models import HISTORY_SOURCE as HISTORY_SOURCE
 from app.models import OwletReading, raw_alert_mask_has, raw_flag_active
 from app.notifications import (
@@ -34,6 +35,10 @@ from app.quality import is_offline_reading
 
 # Two readings further apart than this are not one continuous episode.
 ALERT_CONTINUITY_LIMIT = timedelta(hours=1)
+_CARE_EVENT_SELECT = (
+    "id, account_id, at, kind, note, created_at, method, amount_ml, duration_min, "
+    "dip_start_at, dip_end_at, amount_unit, thickener_ml, thickener_name, ends_at"
+)
 
 
 # Columns _row_to_analysis_reading expects, in order: everything analytics and
@@ -257,7 +262,8 @@ class ReadingStore:
                     dip_end_at TEXT,
                     amount_unit TEXT,
                     thickener_ml REAL,
-                    thickener_name TEXT
+                    thickener_name TEXT,
+                    ends_at TEXT
                 )
                 """
             )
@@ -410,6 +416,7 @@ class ReadingStore:
             (CARE_EVENT_AMOUNT_UNIT_COLUMN, "TEXT"),
             (CARE_EVENT_THICKENER_ML_COLUMN, "REAL"),
             (CARE_EVENT_THICKENER_NAME_COLUMN, "TEXT"),
+            (CARE_EVENT_ENDS_AT_COLUMN, "TEXT"),
         ):
             if name not in columns:
                 await db.execute(f"ALTER TABLE care_events ADD COLUMN {name} {decl}")
@@ -1490,6 +1497,7 @@ class ReadingStore:
         dip_end_at: str | datetime | None = None,
         thickener_ml: float | None = None,
         thickener_name: str = "",
+        ends_at: str | datetime | None = None,
     ) -> dict[str, Any]:
         await self.init()
         moment = parse_time(at)
@@ -1497,23 +1505,24 @@ class ReadingStore:
             moment = moment.replace(tzinfo=timezone.utc)
         start_iso = self._optional_care_time(dip_start_at)
         end_iso = self._optional_care_time(dip_end_at)
+        feed_end_iso = self._optional_care_time(ends_at)
         amount_unit = FEED_VOLUME_UNIT_ML if amount_ml is not None else None
         thickener_label = (thickener_name or "").strip() or None
         async with self._connect() as db:
             cursor = await db.execute(
                 """INSERT INTO care_events (
                        account_id, at, kind, note, method, amount_ml, duration_min,
-                       dip_start_at, dip_end_at, amount_unit, thickener_ml, thickener_name
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       dip_start_at, dip_end_at, amount_unit, thickener_ml, thickener_name,
+                       ends_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (account_id, moment.astimezone(timezone.utc).isoformat(), kind, note or "",
                  method or "", amount_ml, duration_min, start_iso, end_iso,
-                 amount_unit, thickener_ml, thickener_label),
+                 amount_unit, thickener_ml, thickener_label, feed_end_iso),
             )
             await db.commit()
             event_id = int(cursor.lastrowid)
             cursor = await db.execute(
-                """SELECT id, account_id, at, kind, note, created_at, method, amount_ml, duration_min,
-                          dip_start_at, dip_end_at, amount_unit, thickener_ml, thickener_name
+                f"""SELECT {_CARE_EVENT_SELECT}
                    FROM care_events WHERE id = ?""",
                 (event_id,),
             )
@@ -1562,8 +1571,7 @@ class ReadingStore:
         async with self._connect() as db:
             cursor = await db.execute(
                 f"""
-                SELECT id, account_id, at, kind, note, created_at, method, amount_ml, duration_min,
-                       dip_start_at, dip_end_at, amount_unit, thickener_ml, thickener_name
+                SELECT {_CARE_EVENT_SELECT}
                 FROM care_events
                 {clause} ORDER BY at DESC LIMIT ?
                 """,
@@ -1588,8 +1596,7 @@ class ReadingStore:
             params.extend(account_ids)
         async with self._connect() as db:
             cursor = await db.execute(
-                f"""SELECT id, account_id, at, kind, note, created_at, method, amount_ml, duration_min,
-                           dip_start_at, dip_end_at, amount_unit, thickener_ml, thickener_name
+                f"""SELECT {_CARE_EVENT_SELECT}
                     FROM care_events {where}""",
                 params,
             )
@@ -1606,6 +1613,16 @@ class ReadingStore:
         dip_start_at: str | datetime | None = None,
         dip_end_at: str | datetime | None = None,
         clear_dip_window: bool = False,
+        ends_at: str | datetime | None = None,
+        clear_ends_at: bool = False,
+        duration_min: float | None = None,
+        clear_duration: bool = False,
+        method: str | None = None,
+        amount_ml: float | None = None,
+        clear_amount: bool = False,
+        thickener_ml: float | None = None,
+        thickener_name: str | None = None,
+        clear_thickener: bool = False,
     ) -> dict[str, Any] | None:
         existing = await self.get_care_event(event_id, account_ids=account_ids)
         if existing is None:
@@ -1626,12 +1643,61 @@ class ReadingStore:
                 if dip_end_at is None
                 else self._optional_care_time(dip_end_at)
             )
+        if clear_ends_at:
+            next_feed_end = None
+        elif ends_at is None:
+            next_feed_end = existing.get(CARE_EVENT_ENDS_AT_COLUMN)
+        else:
+            next_feed_end = self._optional_care_time(ends_at)
+        if clear_duration:
+            next_duration = None
+        elif duration_min is None:
+            next_duration = existing.get("duration_min")
+        else:
+            next_duration = duration_min
+        next_method = existing.get("method") if method is None else (method or "")
+        if clear_amount:
+            next_amount = None
+            next_amount_unit = None
+        elif amount_ml is None:
+            next_amount = existing.get("amount_ml")
+            next_amount_unit = existing.get("amount_unit")
+        else:
+            next_amount = amount_ml
+            next_amount_unit = FEED_VOLUME_UNIT_ML
+        if clear_thickener:
+            next_thickener_ml = None
+            next_thickener_name = None
+        else:
+            next_thickener_ml = (
+                existing.get("thickener_ml") if thickener_ml is None else thickener_ml
+            )
+            next_thickener_name = (
+                existing.get("thickener_name")
+                if thickener_name is None
+                else ((thickener_name or "").strip() or None)
+            )
         async with self._connect() as db:
             await db.execute(
                 """UPDATE care_events
-                   SET at = ?, note = ?, dip_start_at = ?, dip_end_at = ?
+                   SET at = ?, note = ?, dip_start_at = ?, dip_end_at = ?,
+                       ends_at = ?, duration_min = ?, method = ?, amount_ml = ?,
+                       amount_unit = ?, thickener_ml = ?, thickener_name = ?
                    WHERE id = ?""",
-                (next_at, next_note, next_start, next_end, event_id),
+                (
+                    next_at,
+                    next_note,
+                    next_start,
+                    next_end,
+                    next_feed_end,
+                    next_duration,
+                    next_method,
+                    next_amount,
+                    next_amount_unit,
+                    next_thickener_ml,
+                    next_thickener_name,
+                    event_id,
+                ),
             )
             await db.commit()
         return await self.get_care_event(event_id, account_ids=account_ids)
@@ -1671,13 +1737,14 @@ class ReadingStore:
             "amount_unit": row[11] if len(row) > 11 else None,
             "thickener_ml": row[12] if len(row) > 12 else None,
             "thickener_name": row[13] if len(row) > 13 else None,
+            CARE_EVENT_ENDS_AT_COLUMN: row[14] if len(row) > 14 else None,
         }
         stored_unit = event["amount_unit"]
         converted = stored_amount_to_ml(event["amount_ml"], stored_unit)
         if converted is not None:
             event["amount_ml"] = converted
             event["amount_unit"] = FEED_VOLUME_UNIT_ML
-        return event
+        return enrich_feed_event(event)
 
     async def get_oxygen_challenges(
         self,

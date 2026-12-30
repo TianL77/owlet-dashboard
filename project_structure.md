@@ -6,7 +6,9 @@ Owlet Dashboard is a FastAPI app with a browser UI and an optional Tauri desktop
 
 - `app/main.py` — HTTP routes, PDF generation, care-event APIs, share-mode twins
 - `app/feed_units.py` — millilitre feed volumes, legacy ounce conversion, combined nursing + bottle top-up display, and free-text feed notes (`FEED_NOTE_MAX_CHARS`)
-- `app/store.py` — SQLite persistence, including additive `care_events` columns (`amount_ml`, `amount_unit`, `thickener_ml`, `thickener_name`)
+- `app/feed_window.py` — feed start/end windows, derived duration, in-progress vs estimated end, and labels such as `Feed 03:03-03:15 (12 min)`
+- `app/feed_window_stats.py` — per-feed O2 and movement during the feed and in the 30/60 minutes after it ends
+- `app/store.py` — SQLite persistence, including additive `care_events` columns (`amount_ml`, `amount_unit`, `thickener_ml`, `thickener_name`, `ends_at`)
 - `app/dip_notes.py` — timestamp-anchored dip notes, matching, deep links, annotation-prompt copy and settings
 - `app/now_page.py` — Today dashboard, including signed-in feed logging and dip-note sheets
 - `app/night_page.py` — Tonight report, including dip notes on oxygen-event rows
@@ -26,7 +28,7 @@ Owlet Dashboard is a FastAPI app with a browser UI and an optional Tauri desktop
 
 Live stretches open on a quiet sample below the warning threshold. Motion samples (`movement >= 15`) stay inside an open stretch while O2 remains low, and cannot start a stretch on their own. Imported Owlet history rows stay labelled and are excluded from second-level duration and per-hour statistics.
 
-The daily PDF uses logged `care_events` of kind `Feeding` when present. Otherwise it falls back to estimated 3-hour local anchors and labels that fallback on the page. The feed-cycle header names the logged feeds and the report time range, and states that only the three hours after each logged feed are included. Logged feeds are listed with millilitre amounts and the full feed note; a nursing event may also carry a bottle top-up in `amount_ml` and optional thickener fields. Feed notes are free text in a growing textarea. Quick phrases append to that text. The API rejects notes over `FEED_NOTE_MAX_CHARS` and never silently truncates them.
+The daily PDF uses logged `care_events` of kind `Feeding` when present. Otherwise it falls back to estimated 3-hour local anchors and labels that fallback on the page. A feed keeps its start in `at`. New rows may also store `ends_at`. Existing rows are not rewritten: if only `duration_min` is present, the end is `at + duration_min`. A recent start-only feed is in progress; an older start-only feed is labelled end estimated and after-feed time starts at the start. The feed-cycle table has a During feed row, then 30-minute rows measured from the feed end. Logged feeds are listed as `Feed 03:03-03:15 (12 min)` with millilitre amounts and the full feed note; a nursing event may also carry a bottle top-up in `amount_ml` and optional thickener fields. Each logged feed also has a short O2 and movement summary during the feed and in the 30 and 60 minutes after it ends. Feed notes are free text in a growing textarea. Quick phrases append to that text. The API rejects notes over `FEED_NOTE_MAX_CHARS` and never silently truncates them. Signed-in parents log Start and End, each with a Now button.
 
 Page 1 of both the daily full report and the `>=45s` summary is the compact **At a glance** block, a credible-events table ranked by duration then lowest O2, nearby notes and last feed before, a one-line suspect summary, caveats, disclaimer, and a glossary that only explains **Inactive**. The summary then lists every long dip on a compact table with the suspect reason and nearby notes/feeds, then compact graphs. The daily report groups dips into episodes, draws graphs only for notable episodes, and puts the raw-dip table in an appendix. Last-feed wording only considers feeds before the dip. Inactive means the sock was reading but Owlet did not report a clear sleep stage. Suspect-reading flags mark frozen vitals, a start soon after charging/offline/missing vitals, long flat low stretches with heavy movement, implausible heart-rate jumps, and parent notes that indicate handling such as a sock refit, nappy change, or power return. Feeding, bottle, burping, and spit-up notes stay as care context. Flagged stretches stay in the tables. Headline metrics are shown as recorded and again excluding suspect stretches.
 
@@ -48,5 +50,6 @@ Live annotation prompts reuse Web Push. They fire after a live stretch lasts at 
 - `tests/test_dip_notes.py` — note matching, CRUD, PDF notes, share-mode protection, annotation-prompt trigger/dedupe/cooldown/deep link
 - `tests/test_api.py` / `tests/test_share_page.py` — feed logging and share-mode write protection
 - `tests/test_feed_units.py` — millilitre conversion, combined feeds, form labels, PDF amounts
+- `tests/test_feed_window.py` — feed start/end logging, validation, in-progress feeds, legacy rows, during/after-feed buckets, and PDF window labels
 - `tests/test_dip_note_timing.py` — note anchors use raw stretch times; existing rows stay unchanged until edited
 - `tests/test_push.py` / `tests/pwa_notification_click.test.cjs` — Web Push categories and notification click targets

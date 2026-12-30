@@ -431,7 +431,16 @@ class Poller:
                 stored_amount_to_ml(e.get("amount_ml"), e.get("amount_unit")) or 0
                 for e in feeds
             )
-            total_nursed = sum(e.get("duration_min") or 0 for e in feeds)
+            from app.feed_window import resolve_feed_window
+            total_nursed = 0
+            for feed in feeds:
+                if str(feed.get("method") or "") != "nursing":
+                    continue
+                window = resolve_feed_window(feed)
+                if window and window.duration_min and not window.in_progress:
+                    total_nursed += window.duration_min
+                elif feed.get("duration_min"):
+                    total_nursed += feed.get("duration_min") or 0
             amounts = []
             if total_ml:
                 amounts.append(format_feed_ml(total_ml))

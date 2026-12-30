@@ -28,6 +28,12 @@ from app.feed_units import (
     format_feed_event_summary,
     format_thickener,
 )
+from app.feed_window import format_feed_window_label
+from app.feed_window_stats import (
+    PDF_FEED_WINDOW_SUMMARY_NOTE,
+    PDF_FEED_WINDOW_SUMMARY_TITLE,
+    format_feed_window_stats_cell,
+)
 from app.models import OwletReading
 from app.oxygen_dip_findings import (
     CREDIBLE_EVENTS_TITLE,
@@ -74,6 +80,7 @@ from app.oxygen_dip_labels import (
     PDF_LONG_DIP_TABLE_TITLE,
     PDF_RAW_DIP_APPENDIX_TITLE,
     SUMMARY_GRAPHS_PER_PAGE,
+    count_noun,
     seconds_below_critical_label,
     seconds_below_warn_label,
     seconds_below_warn_per_hour_label,
@@ -128,6 +135,7 @@ PDF_SUMMARY_FILTER_NOTE = (
 PDF_TABLE_FONT_SIZE = 7
 PDF_TABLE_HEADER_HEIGHT_MM = 6
 PDF_TABLE_LINE_HEIGHT_MM = 3.6
+PDF_TABLE_MIN_START_MM = PDF_TABLE_HEADER_HEIGHT_MM * 2
 PDF_TABLE_CELL_PAD_MM = 0.6
 PDF_EVENT_TRACE_HEIGHT_MM = 24
 PDF_EVENT_AXIS_LEFT_MM = 12
@@ -153,7 +161,8 @@ PDF_CREDIBLE_WIDTHS = (22, 16, 16, 36, 48, 48)
 PDF_LONG_DIP_WIDTHS = (22, 16, 16, 32, 28, 72)
 PDF_EPISODE_WIDTHS = (22, 14, 22, 16, 32, 80)
 PDF_RAW_APPENDIX_WIDTHS = (20, 18, 14, 16, 18, 22, 22, 56)
-PDF_FEED_TABLE_WIDTHS = (22, 38, 18, 24, 28, 56)
+PDF_FEED_TABLE_WIDTHS = (42, 36, 22, 24, 62)
+PDF_FEED_SUMMARY_WIDTHS = (48, 28, 110)
 PDF_FINDINGS_FONT_SIZE = 8
 PDF_FINDINGS_LINE_MM = 3.8
 PDF_BACKFILL_NOTICE = (
@@ -267,6 +276,31 @@ def _gap_text(dip: RawOxygenDip) -> str:
 def _ensure_space(pdf: _DipReportPDF, needed_mm: float) -> None:
     if pdf.get_y() + needed_mm > PDF_PAGE_BOTTOM_MM:
         pdf.add_page()
+
+
+def _draw_kept_together_note(pdf: _DipReportPDF, text: str) -> None:
+    pdf.set_font("Helvetica", size=8)
+    pdf.set_text_color(70, 70, 70)
+    needed = float(
+        pdf.multi_cell(
+            0,
+            4,
+            text,
+            dry_run=True,
+            output="HEIGHT",
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
+        or 4
+    )
+    _ensure_space(pdf, needed + 1.0)
+    pdf.multi_cell(
+        0,
+        4,
+        text,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
 
 
 def _aware(moment: datetime) -> datetime:
@@ -965,6 +999,7 @@ def _draw_logged_feeds(pdf: _DipReportPDF, report: dict[str, Any], tz: tzinfo) -
             continue
         feeds.append(event)
     feeds.sort(key=lambda event: str(event.get("at") or ""))
+    _ensure_space(pdf, 7 + PDF_TABLE_MIN_START_MM)
     pdf.set_font("Helvetica", "B", 12)
     pdf.set_text_color(20, 20, 20)
     pdf.cell(0, 7, PDF_LOGGED_FEEDS_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -982,22 +1017,53 @@ def _draw_logged_feeds(pdf: _DipReportPDF, report: dict[str, Any], tz: tzinfo) -
         return
     rows = []
     for event in feeds:
-        stamp = _feed_moment(event.get("at"))
-        clock = format_clock(stamp, tz) if stamp is not None else ""
-        duration = event.get("duration_min")
-        duration_text = ""
-        if duration is not None:
-            try:
-                duration_text = f"{int(round(float(duration)))} min"
-            except (TypeError, ValueError):
-                duration_text = ""
+        window_label = format_feed_window_label(event, tz) or "-"
         amount = format_feed_event_amount(event) or "-"
         thickener = format_thickener(event) or "-"
         summary = format_feed_event_summary({**event, "note": ""}) or str(event.get("method") or "feed")
+        if thickener != "-":
+            summary = f"{summary} · {thickener}"
         note = " ".join(str(event.get("note") or "").split()) or "-"
-        rows.append((clock, summary, duration_text or "-", amount, thickener, note))
-    headers = ("Time", "Feed", "Duration", PDF_FEED_AMOUNT_HEADER, "Thickener", "Note")
+        rows.append((window_label, summary, amount, thickener, note))
+    headers = ("Feed", "What", PDF_FEED_AMOUNT_HEADER, "Thickener", "Note")
     _draw_wrapped_table(pdf, headers, rows, PDF_FEED_TABLE_WIDTHS)
+    pdf.ln(3)
+    _draw_feed_window_summaries(pdf, report, tz)
+
+
+def _draw_feed_window_summaries(pdf: _DipReportPDF, report: dict[str, Any], tz: tzinfo) -> None:
+    summaries = (report.get("executive_summary") or {}).get("feed_window_summaries") or []
+    if not summaries:
+        return
+    warn = int(report.get("o2_warn") or 90)
+    _ensure_space(pdf, 7 + 12 + PDF_TABLE_MIN_START_MM)
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.set_text_color(20, 20, 20)
+    pdf.cell(0, 7, PDF_FEED_WINDOW_SUMMARY_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font("Helvetica", size=8)
+    pdf.set_text_color(70, 70, 70)
+    pdf.multi_cell(
+        0,
+        4,
+        PDF_FEED_WINDOW_SUMMARY_NOTE,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    rows = []
+    for summary in summaries:
+        label = str(summary.get("label") or "Feed")
+        rows.append((
+            label,
+            str((summary.get("during") or {}).get("label") or "During feed"),
+            format_feed_window_stats_cell(summary.get("during"), warn=warn),
+        ))
+        for after in summary.get("after") or []:
+            rows.append((
+                label,
+                str(after.get("label") or ""),
+                format_feed_window_stats_cell(after, warn=warn),
+            ))
+    _draw_wrapped_table(pdf, ("Feed", "When", "O2 and movement"), rows, PDF_FEED_SUMMARY_WIDTHS)
     pdf.ln(3)
 
 
@@ -1087,6 +1153,7 @@ def _draw_wrapped_table(
             x += width
         pdf.set_xy(pdf.l_margin, y0 + header_height)
 
+    _ensure_space(pdf, PDF_TABLE_MIN_START_MM)
     draw_header()
     pdf.set_font("Helvetica", size=PDF_TABLE_FONT_SIZE)
     pdf.set_text_color(20, 20, 20)
@@ -1412,14 +1479,14 @@ def _draw_executive_summary(
     warn = int(report.get("o2_warn") or 90)
     critical = int(report.get("o2_critical") or 86)
     feed_headers = (
-        LABEL_AFTER_FEED,
+        "When",
         LABEL_MINUTES_MONITORED,
         seconds_below_warn_per_hour_label(warn),
         LABEL_PERCENT_TIME,
         seconds_below_critical_label(critical),
         LABEL_STRETCHES,
     )
-    feed_widths = (24, 28, 40, 28, 32, 34)
+    feed_widths = (32, 28, 40, 28, 32, 26)
     feed_rows = []
     for bucket in summary.get("feed_cycle") or []:
         feed_rows.append((
@@ -1437,19 +1504,17 @@ def _draw_executive_summary(
         pdf.set_text_color(70, 70, 70)
         bits = []
         for bucket in excluding_feed:
+            stretch_count = int(bucket.get("stretch_count") or 0)
             bits.append(
-                f"{bucket.get('label')}: {int(bucket.get('stretch_count') or 0)} stretches, "
+                f"{bucket.get('label')}: {count_noun(stretch_count, 'stretch')}, "
                 f"{float(bucket.get('seconds_below_warn_per_monitored_hour') or 0):.1f} "
                 f"{seconds_below_warn_per_hour_label(warn).lower()}"
             )
-        pdf.multi_cell(
-            0,
-            4,
+        _draw_kept_together_note(
+            pdf,
             "Excluding suspect stretches: " + "; ".join(bits) + ".",
-            new_x=XPos.LMARGIN,
-            new_y=YPos.NEXT,
         )
-    pdf.ln(3)
+    pdf.ln(2)
 
     _ensure_space(pdf, 42)
     pdf.set_font("Helvetica", "B", 12)
@@ -1486,14 +1551,11 @@ def _draw_executive_summary(
                 f"{float(row.get('seconds_below_warn_per_monitored_hour') or 0):.1f} "
                 f"{seconds_below_warn_per_hour_label(warn).lower()}"
             )
-        pdf.multi_cell(
-            0,
-            4,
+        _draw_kept_together_note(
+            pdf,
             "Excluding suspect stretches: " + "; ".join(bits) + ".",
-            new_x=XPos.LMARGIN,
-            new_y=YPos.NEXT,
         )
-    pdf.ln(3)
+    pdf.ln(2)
 
 
 def _notes_text(notes: list[dict[str, Any]], tz: tzinfo) -> str:

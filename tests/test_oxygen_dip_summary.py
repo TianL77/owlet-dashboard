@@ -117,15 +117,17 @@ def test_feed_cycle_uses_logged_feeds_and_normalises_per_monitored_hour():
         o2_critical=86,
     )
     assert [bucket["label"] for bucket in buckets] == list(FEED_CYCLE_BUCKET_LABELS)
-    first = buckets[0]
-    assert first["monitored_minutes"] > 0
-    assert first["seconds_below_warn"] == 0
-    second = buckets[1]
-    assert second["seconds_below_warn"] == 120
-    assert second["stretch_count"] == 1
-    assert second["percent_monitored_below_warn"] > 0
-    later = buckets[2]
-    assert later["seconds_below_warn"] == 0
+    during = buckets[0]
+    assert during["label"] == "During feed"
+    first_after = buckets[1]
+    assert first_after["monitored_minutes"] > 0
+    assert first_after["seconds_below_warn"] == 0
+    later_after = buckets[2]
+    assert later_after["seconds_below_warn"] == 120
+    assert later_after["stretch_count"] == 1
+    assert later_after["percent_monitored_below_warn"] > 0
+    still_later = buckets[3]
+    assert still_later["seconds_below_warn"] == 0
 
 
 def test_missing_feeds_fall_back_to_labelled_three_hour_anchors():

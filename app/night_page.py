@@ -41,8 +41,25 @@ NIGHT_HEAD = """<style>
     .stat.calm b { color: var(--good); }
     .timeline-card { padding: 20px; margin-bottom: 34px; }
     .timeline { display: flex; height: 44px; border-radius: 10px; overflow: hidden;
-      background: var(--nodata); }
+      background: var(--nodata); position: relative; }
     .timeline span { height: 100%; }
+    .timeline .feedshade { position: absolute; top: 0; bottom: 0; background: var(--accent);
+      opacity: .28; pointer-events: none; }
+    .timeline .feedshade.open { background: var(--warn); opacity: .32; }
+    .night-trace { margin: 0 0 18px; }
+    .night-trace svg { display: block; width: 100%; height: 72px; background: var(--nodata);
+      border-radius: 10px; }
+    .night-trace polyline { fill: none; stroke: var(--accent); stroke-width: 1.6;
+      vector-effect: non-scaling-stroke; }
+    .night-trace.movement polyline { stroke: var(--awake); }
+    .night-trace rect.feedshade { fill: var(--accent); opacity: .16; }
+    .night-trace rect.feedshade.open { fill: var(--warn); opacity: .18; }
+    .night-trace .trace-label { font-size: 12px; color: var(--dim); margin: 0 0 6px; }
+    .night-feeds { margin-top: 22px; }
+    .night-feeds .section-title { margin-top: 0; }
+    .night-feeds .events { margin-bottom: 8px; }
+    .night-feeds .event time { flex-basis: 210px; white-space: nowrap; }
+    .night-feeds .week-note { margin: 0 0 28px; }
     .tl-axis { display: flex; justify-content: space-between; font-size: 11px;
       color: var(--faint); margin-top: 8px; font-variant-numeric: tabular-nums; }
     .legend { display: flex; flex-wrap: wrap; gap: 18px; font-size: 12px; color: var(--dim);
@@ -55,7 +72,7 @@ NIGHT_HEAD = """<style>
     .event span { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
     .event .dip-note-list, .event .dip-note-actions, .event .dip-note-form,
     .event .night-note { flex: 1 0 100%; }
-    .event time { color: var(--dim); font-variant-numeric: tabular-nums; flex: 0 0 76px; }
+    .event time { color: var(--dim); font-variant-numeric: tabular-nums; flex: 0 0 148px; }
     .event .depth { margin-left: auto; color: var(--bad); font-weight: 600;
       font-variant-numeric: tabular-nums; }
     .event.fine { color: var(--dim); }
@@ -260,6 +277,61 @@ NIGHT_SCRIPTS = """<script>
       return `${opener} ${sleepText}, with ${mood}.`;
     }
 
+    function feedWindowBounds(feed) {
+      const info = window.owletFeedWindow ? window.owletFeedWindow(feed) : null;
+      if (!info) {
+        const start = Date.parse(feed.at);
+        return Number.isFinite(start) ? { start, end: start, open: false, label: 'Feed' } : null;
+      }
+      const end = info.end != null ? info.end : (info.inProgress ? Date.now() : info.start);
+      return {
+        start: info.start,
+        end: Math.max(end, info.start),
+        open: !!info.inProgress,
+        label: window.owletFormatFeedWindow ? window.owletFormatFeedWindow(feed) : 'Feed'
+      };
+    }
+    function nightFeedSpans(win) {
+      return careEvents
+        .filter(event => event.kind === 'Feeding')
+        .map(feedWindowBounds)
+        .filter(span => span && span.end >= win.start.getTime() && span.start <= win.end.getTime());
+    }
+    function timelineFeedShades(win) {
+      const spanMs = win.end.getTime() - win.start.getTime();
+      return nightFeedSpans(win).map(span => {
+        const left = Math.max(0, (span.start - win.start.getTime()) / spanMs * 100);
+        const right = Math.min(100, (span.end - win.start.getTime()) / spanMs * 100);
+        const width = Math.max(0.6, right - left);
+        return `<i class="feedshade${span.open ? ' open' : ''}" title="${(window.owletEscapeHtml || String)(span.label)}" style="left:${left.toFixed(2)}%;width:${width.toFixed(2)}%"></i>`;
+      }).join('');
+    }
+    function renderNightTrace(win, buckets, key, label, className) {
+      const W = 320, H = 72;
+      const spanMs = win.end.getTime() - win.start.getTime();
+      const xOf = t => ((t - win.start.getTime()) / spanMs) * W;
+      const values = buckets
+        .map(row => ({ t: new Date(row.bucket_start).getTime(), y: row[key] }))
+        .filter(point => Number.isFinite(point.t) && point.y != null);
+      let shades = nightFeedSpans(win).map(span => {
+        const x0 = Math.max(0, xOf(span.start));
+        const x1 = Math.min(W, xOf(span.end));
+        return `<rect class="feedshade${span.open ? ' open' : ''}" x="${x0.toFixed(2)}" y="0" width="${Math.max(1.2, x1 - x0).toFixed(2)}" height="${H}"><title>${(window.owletEscapeHtml || String)(span.label)}</title></rect>`;
+      }).join('');
+      if (!values.length) {
+        return `<div class="night-trace ${className}"><p class="trace-label">${label}</p>
+          <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${shades}</svg></div>`;
+      }
+      let min = Math.min(...values.map(point => point.y));
+      let max = Math.max(...values.map(point => point.y));
+      if (key === 'avg_oxygen_saturation') { min = Math.min(min, 91); max = Math.max(max, 99); }
+      if (max - min < 1) max = min + 1;
+      const yOf = value => (H - 4) - ((value - min) / (max - min)) * (H - 10);
+      const coords = values.map(point => `${xOf(point.t).toFixed(1)},${yOf(point.y).toFixed(1)}`).join(' ');
+      return `<div class="night-trace ${className}"><p class="trace-label">${label}</p>
+        <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${shades}<polyline points="${coords}"/></svg></div>`;
+    }
+
     function renderTimeline(window, buckets) {
       const byTime = new Map(buckets.map(row => [new Date(row.bucket_start).getTime(), row]));
       const colors = { deep: 'var(--sleep-deep)', light: 'var(--sleep-light)', awake: 'var(--awake)', nodata: 'transparent' };
@@ -269,6 +341,7 @@ NIGHT_SCRIPTS = """<script>
         const cls = row ? classify(row) : 'nodata';
         spans += `<span style="flex:1;background:${colors[cls]}"></span>`;
       }
+      spans += timelineFeedShades(window);
       const axis = [];
       for (let k = 0; k <= 4; k++) {
         const d = new Date(window.start.getTime() + (window.end - window.start) * k / 4);
@@ -370,17 +443,20 @@ NIGHT_SCRIPTS = """<script>
         .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
       if (!feeds.length) return '';
       const rows = feeds.map(feed => {
+        const windowLabel = window.owletFormatFeedWindow
+          ? window.owletFormatFeedWindow(feed)
+          : fmtClock(new Date(feed.at));
         const summary = window.owletFormatFeedEvent
           ? window.owletFormatFeedEvent(feed)
           : (feed.note || feed.method || 'feed');
-        return `<div class="event card"><time>${fmtClock(new Date(feed.at))}</time><span>${(window.owletEscapeHtml || String)(summary)}</span></div>`;
+        return `<div class="event card"><time>${(window.owletEscapeHtml || String)(windowLabel)}</time><span>${(window.owletEscapeHtml || String)(summary)}</span></div>`;
       }).join('');
       const totalMl = feeds.reduce((sum, feed) => sum + ((window.owletFeedAmountMl && window.owletFeedAmountMl(feed)) || 0), 0);
-      const totalMin = feeds.reduce((sum, feed) => sum + (feed.duration_min || 0), 0);
+      const totalMin = feeds.reduce((sum, feed) => sum + (feed.method === 'nursing' ? ((window.owletFeedDurationMin && window.owletFeedDurationMin(feed)) || feed.duration_min || 0) : 0), 0);
       const bits = [];
       if (totalMl) bits.push((window.owletFormatFeedMl && window.owletFormatFeedMl(totalMl)) || (Math.round(totalMl) + ' ml'));
       if (totalMin) bits.push(Math.round(totalMin) + ' min nursed');
-      return `<section><h2 class="section-title">Feeds</h2><div class="events">${rows}</div>
+      return `<section class="night-feeds"><h2 class="section-title">Feeds</h2><div class="events">${rows}</div>
         ${bits.length ? `<p class="week-note">${bits.join(' · ')}</p>` : ''}</section>`;
     }
 
@@ -461,6 +537,8 @@ NIGHT_SCRIPTS = """<script>
       }
       el('content').innerHTML = renderStats(stats, dips) + renderQuality(measurementQuality(buckets))
         + renderTimeline(win, buckets)
+        + renderNightTrace(win, buckets, 'avg_oxygen_saturation', 'Oxygen overnight', 'oxygen')
+        + renderNightTrace(win, buckets, 'avg_movement', 'Movement overnight', 'movement')
         + renderEvents(dips) + renderFeeds(win) + renderWeek();
     }
 

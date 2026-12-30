@@ -10,6 +10,13 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 
+from app.feed_window import (
+    FEED_DURING_BUCKET_LABEL,
+    FeedWindow,
+    feed_window_end_for_overlap,
+    logged_feed_windows,
+)
+from app.feed_window_stats import build_feed_window_summaries
 from app.models import OwletReading
 from app.oxygen_dips import (
     CARE_EVENT_FEED_KIND,
@@ -36,10 +43,11 @@ from app.quality import is_offline_reading
 
 FEED_ANCHOR_SOURCE_LOGGED = "logged"
 FEED_ANCHOR_SOURCE_ESTIMATED = "estimated"
-FEED_CYCLE_BUCKET_LABELS = tuple(
-    f"{index * FEED_CYCLE_BUCKET_MINUTES}-{(index + 1) * FEED_CYCLE_BUCKET_MINUTES}m"
+FEED_CYCLE_AFTER_BUCKET_LABELS = tuple(
+    f"{index * FEED_CYCLE_BUCKET_MINUTES}-{(index + 1) * FEED_CYCLE_BUCKET_MINUTES} min after"
     for index in range(FEED_CYCLE_BUCKET_COUNT)
 )
+FEED_CYCLE_BUCKET_LABELS = (FEED_DURING_BUCKET_LABEL,) + FEED_CYCLE_AFTER_BUCKET_LABELS
 
 
 def _parse_event_time(value: Any) -> datetime | None:
@@ -63,6 +71,55 @@ def logged_feed_times(care_events: list[dict[str, Any]]) -> list[datetime]:
         if moment is not None:
             feeds.append(moment)
     return sorted(feeds)
+
+
+def _estimated_anchor_windows(anchors: list[datetime]) -> list[FeedWindow]:
+    windows: list[FeedWindow] = []
+    for moment in anchors:
+        stamp = _as_utc(moment)
+        windows.append(
+            FeedWindow(
+                start_at=stamp,
+                end_at=None,
+                duration_min=None,
+                in_progress=False,
+                end_estimated=True,
+                end_source="estimated",
+                post_feed_anchor=stamp,
+            )
+        )
+    return windows
+
+
+def resolve_feed_windows(
+    *,
+    care_events: list[dict[str, Any]],
+    day_start: datetime | None,
+    day_end: datetime | None,
+    tz: tzinfo,
+    now: datetime | None = None,
+) -> tuple[list[FeedWindow], str]:
+    windows = logged_feed_windows(care_events, now=now)
+    if day_start is not None and day_end is not None:
+        lookback = _as_utc(day_start) - timedelta(minutes=FEED_CYCLE_WINDOW_MINUTES)
+        window_end = _as_utc(day_end)
+        windows = [
+            window
+            for window in windows
+            if lookback <= window.start_at < window_end
+            or (
+                window.end_at is not None
+                and lookback <= window.end_at < window_end
+            )
+        ]
+    if windows:
+        return windows, FEED_ANCHOR_SOURCE_LOGGED
+    if day_start is None or day_end is None:
+        return [], FEED_ANCHOR_SOURCE_ESTIMATED
+    return (
+        _estimated_anchor_windows(estimated_feed_anchors(day_start, day_end, tz)),
+        FEED_ANCHOR_SOURCE_ESTIMATED,
+    )
 
 
 def estimated_feed_anchors(
@@ -95,16 +152,13 @@ def resolve_feed_anchors(
     day_end: datetime | None,
     tz: tzinfo,
 ) -> tuple[list[datetime], str]:
-    logged = logged_feed_times(care_events)
-    if day_start is not None and day_end is not None:
-        window_start = _as_utc(day_start) - timedelta(minutes=FEED_CYCLE_WINDOW_MINUTES)
-        window_end = _as_utc(day_end)
-        logged = [moment for moment in logged if window_start <= moment < window_end]
-    if logged:
-        return logged, FEED_ANCHOR_SOURCE_LOGGED
-    if day_start is None or day_end is None:
-        return [], FEED_ANCHOR_SOURCE_ESTIMATED
-    return estimated_feed_anchors(day_start, day_end, tz), FEED_ANCHOR_SOURCE_ESTIMATED
+    windows, source = resolve_feed_windows(
+        care_events=care_events,
+        day_start=day_start,
+        day_end=day_end,
+        tz=tz,
+    )
+    return [window.post_feed_anchor for window in windows], source
 
 
 def _sample_span_seconds(
@@ -230,34 +284,48 @@ def build_feed_cycle_breakdown(
     *,
     readings: list[OwletReading],
     dips: list[RawOxygenDip],
-    feed_anchors: list[datetime],
+    feed_anchors: list[datetime] | None = None,
     o2_warn: int,
     o2_critical: int,
     suspect_keys: set[str] | None = None,
+    feed_windows: list[FeedWindow] | None = None,
+    now: datetime | None = None,
 ) -> list[dict[str, Any]]:
     buckets = [_empty_feed_bucket(label) for label in FEED_CYCLE_BUCKET_LABELS]
-    if not feed_anchors:
+    windows = list(feed_windows or [])
+    if not windows and feed_anchors:
+        windows = _estimated_anchor_windows(list(feed_anchors))
+    if not windows:
         return buckets
-    ordered_anchors = sorted(_as_utc(moment) for moment in feed_anchors)
+    ordered_windows = sorted(windows, key=lambda item: item.post_feed_anchor)
     live_dips = _credible_live_dips(dips, suspect_keys)
 
     def bucket_index_for(moment: datetime) -> int | None:
         stamp = _as_utc(moment)
+        for window in ordered_windows:
+            if window.end_at is None and not window.in_progress:
+                continue
+            during_end = feed_window_end_for_overlap(window, now=now)
+            if window.start_at <= stamp < during_end:
+                return 0
         latest = None
-        for anchor in ordered_anchors:
-            if anchor <= stamp:
-                latest = anchor
+        for window in ordered_windows:
+            if window.in_progress:
+                continue
+            if window.post_feed_anchor <= stamp:
+                latest = window
             else:
                 break
         if latest is None:
             return None
-        elapsed = (stamp - latest).total_seconds()
+        elapsed = (stamp - latest.post_feed_anchor).total_seconds()
         if elapsed < 0 or elapsed >= FEED_CYCLE_WINDOW_MINUTES * SECONDS_PER_MINUTE:
             return None
-        return min(
+        after_index = min(
             FEED_CYCLE_BUCKET_COUNT - 1,
             int(elapsed // (FEED_CYCLE_BUCKET_MINUTES * SECONDS_PER_MINUTE)),
         )
+        return after_index + 1
 
     for reading, span in _live_monitored_samples(readings):
         index = bucket_index_for(reading.recorded_at)
@@ -447,30 +515,39 @@ def build_executive_summary(
     suspect_keys: set[str] | None = None,
 ) -> dict[str, Any]:
     del listed_dips, movement_source
-    anchors, source = resolve_feed_anchors(
+    windows, source = resolve_feed_windows(
         care_events=care_events,
         day_start=day_start,
         day_end=day_end,
         tz=tz,
     )
+    anchors = [window.post_feed_anchor for window in windows]
     monitored_seconds = sum(span for _reading, span in _live_monitored_samples(readings))
     keys = set(suspect_keys or ())
+    estimated_end_count = sum(1 for window in windows if window.end_estimated)
     return {
         "episode_summary": build_episode_summary(dips),
         "episode_summary_excluding_suspect": build_episode_summary(dips, suspect_keys=keys),
         "feed_anchor_source": source,
         "feed_anchors": [_as_utc(moment).isoformat() for moment in anchors],
+        "feed_end_estimated_count": estimated_end_count,
+        "feed_window_summaries": build_feed_window_summaries(
+            readings=readings,
+            care_events=care_events,
+            o2_warn=o2_warn,
+            tz=tz,
+        ),
         "feed_cycle": build_feed_cycle_breakdown(
             readings=readings,
             dips=dips,
-            feed_anchors=anchors,
+            feed_windows=windows,
             o2_warn=o2_warn,
             o2_critical=o2_critical,
         ),
         "feed_cycle_excluding_suspect": build_feed_cycle_breakdown(
             readings=readings,
             dips=dips,
-            feed_anchors=anchors,
+            feed_windows=windows,
             o2_warn=o2_warn,
             o2_critical=o2_critical,
             suspect_keys=keys,

@@ -63,15 +63,15 @@ NOTE_OFFSET_DURING = "during this dip"
 NOTE_OFFSET_BEFORE = "note {minutes} min before"
 NOTE_OFFSET_AFTER = "note {minutes} min after"
 FEED_BEFORE_NONE = "no logged feed before"
-FEED_BEFORE_LABEL = "Feed {window}, {minutes} min earlier"
+FEED_BEFORE_LABEL = "{window}, {minutes} min earlier"
 
 NOTABLE_EPISODE_MIN_SECONDS = 30
 SUMMARY_GRAPHS_PER_PAGE = 4
-DAILY_GRAPHS_PER_PAGE = 3
-COMPACT_CHART_HEIGHT_MM = 22
+DAILY_GRAPHS_PER_PAGE = 5
+COMPACT_CHART_HEIGHT_MM = 20
 COMPACT_LABEL_MIN_GAP_MM = 18
-GRAPH_SECTION_MIN_SPACE_MM = 58
-COMPACT_GRAPH_BLOCK_MM = 48
+GRAPH_SECTION_MIN_SPACE_MM = 52
+COMPACT_GRAPH_BLOCK_MM = 42
 PDF_APPENDIX_TITLE = "Appendix"
 PDF_RAW_DIP_APPENDIX_TITLE = "All raw dips"
 PDF_EPISODE_TABLE_TITLE = "Episodes"
@@ -101,3 +101,14 @@ def time_below_warn_label(warn: int) -> str:
 
 def time_below_critical_label(critical: int) -> str:
     return LABEL_TIME_BELOW_CRITICAL.format(critical=int(critical))
+
+
+def count_noun(count: int, singular: str, plural: str | None = None) -> str:
+    number = int(count)
+    if number == 1:
+        return f"{number} {singular}"
+    if plural:
+        return f"{number} {plural}"
+    if singular.endswith(("s", "x", "z", "ch", "sh")):
+        return f"{number} {singular}es"
+    return f"{number} {singular}s"

@@ -68,6 +68,8 @@ NOW_HEAD = """  <style>
       vector-effect: non-scaling-stroke; }
     .chartzone line.evline, .ms-chartwrap line.evline { stroke: var(--warn);
       stroke-width: 1; stroke-dasharray: 2 3; vector-effect: non-scaling-stroke; opacity: .85; }
+    .chartzone rect.feedshade, .ms-chartwrap rect.feedshade { fill: var(--accent); opacity: .16; }
+    .chartzone rect.feedshade.open, .ms-chartwrap rect.feedshade.open { fill: var(--warn); opacity: .18; }
     .chartzone .evflag, .ms-chartwrap .evflag { fill: var(--warn); }
     /* offline ghost: holds the last reading's level through a gap, dashed grey
        so it can't be mistaken for live data */
@@ -252,6 +254,21 @@ NOW_HEAD = """  <style>
       font-size: 13.5px; }
     .feed-logrow { flex-wrap: wrap; }
     .feed-logrow .o2-action { flex: 1; }
+    .feed-time-block { display: grid; gap: 8px; margin-top: 14px; }
+    .feed-time-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .feed-time-row label { display: flex; align-items: center; gap: 7px; font-size: 13px;
+      color: var(--dim); flex: 1 1 220px; }
+    .feed-time-row input[type="datetime-local"] { flex: 1; min-width: 0; padding: 9px 10px;
+      border: 1px solid var(--surface-line); border-radius: var(--radius-control);
+      background: var(--surface); color: var(--ink); font-size: 13.5px; }
+    .feed-now-btn { all: unset; cursor: pointer; font-size: 12px; font-weight: 600;
+      padding: 8px 12px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+    .feed-in-progress { margin: 10px 0 0; padding: 10px 12px; border-radius: var(--radius-control);
+      background: var(--accent-soft); color: var(--ink); font-size: 13.5px; }
+    .feed-in-progress b { display: block; margin-bottom: 4px; }
+    .feed-duration-note { font-size: 12.5px; color: var(--dim); margin: 6px 0 0; }
+    .feed-history-row { cursor: pointer; }
+    .feed-history-row.in-progress .mut { color: var(--warn); }
     .feed-note { width: 100%; box-sizing: border-box; padding: 10px 12px;
       border: 1px solid var(--surface-line); border-radius: var(--radius-control);
       background: var(--surface); color: var(--ink); font-size: 13.5px; margin-bottom: 2px; }
@@ -386,9 +403,10 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
     const esc = text => String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const eventMarkLabel = event => {
       if (event.kind === 'Dip note' && event.note) return event.note;
-      if (event.kind === 'Feeding' && window.owletFormatFeedEvent) {
-        const summary = window.owletFormatFeedEvent(event);
-        return summary ? 'Feeding · ' + summary : event.kind;
+      if (event.kind === 'Feeding') {
+        const windowLabel = window.owletFormatFeedWindow ? window.owletFormatFeedWindow(event) : '';
+        const summary = window.owletFormatFeedEvent ? window.owletFormatFeedEvent(event) : '';
+        return [windowLabel, summary].filter(Boolean).join(' · ') || event.kind;
       }
       return event.kind;
     };
@@ -724,6 +742,27 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       return out;
     }
 
+    function feedWindowBounds(feed) {
+      const info = window.owletFeedWindow ? window.owletFeedWindow(feed) : null;
+      if (!info) return null;
+      const end = info.end != null ? info.end : (info.inProgress ? Date.now() : info.start);
+      return { start: info.start, end: Math.max(end, info.start), open: !!info.inProgress, label: window.owletFormatFeedWindow ? window.owletFormatFeedWindow(feed) : 'Feed' };
+    }
+    function feedWindowMarkup(t0, t1, dataStart, dataEnd, w, h, clip) {
+      const xOf = t => ((t - t0) / (t1 - t0)) * w;
+      const clampX = x => Math.max(0, Math.min(w, x));
+      return careEvents
+        .filter(event => event.kind === 'Feeding')
+        .map(feedWindowBounds)
+        .filter(span => span && span.end >= dataStart && span.start <= dataEnd)
+        .map(span => {
+          const x0 = clip ? clampX(xOf(span.start)) : xOf(span.start);
+          const x1 = clip ? clampX(xOf(span.end)) : xOf(span.end);
+          const width = Math.max(1.2, x1 - x0);
+          return `<rect class="feedshade${span.open ? ' open' : ''}" x="${x0.toFixed(2)}" y="0" width="${width.toFixed(2)}" height="${h}"><title>${esc(span.label)}</title></rect>`;
+        }).join('');
+    }
+
     // Shared SVG builder for hero strips and the detail sheet. Maps the time
     // domain [t0, t1] to x [0, w]; points outside may overflow (the hero pans
     // over its margins, the svg clips). Draws no-data bands, event markers
@@ -737,12 +776,13 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         .map(e => `<line class="evline" x1="${xOf(e.x).toFixed(2)}" x2="${xOf(e.x).toFixed(2)}" y1="0" y2="${h}"><title>${esc(eventMarkLabel(e))}</title></line>`
           + `<circle class="evflag" cx="${xOf(e.x).toFixed(2)}" cy="3" r="2"/>`)
         .join('');
+      const feedShades = feedWindowMarkup(t0, t1, dataStart, dataEnd, w, h, !!opts.clip);
       const pts = downsample(points[key].filter(p => p.x >= dataStart && p.x <= dataEnd));
       const overlayId = (opts.idPrefix || 'h') + '-' + key;
       const wantsO2 = key === 'o2' || key === 'hr';   // the vitals oxygen influences
       if (pts.length < 2) {
         const bare = wantsO2 ? o2OverlayMarkup(t0, t1, dataStart, dataEnd, w, h, !!opts.clip, overlayId, null) : '';
-        return { markup: bare + eventMarks, min: null, max: null, ghostYs: {} };
+        return { markup: feedShades + bare + eventMarks, min: null, max: null, ghostYs: {} };
       }
       let min = Infinity, max = -Infinity;
       for (const p of pts) { if (p.y < min) min = p.y; if (p.y > max) max = p.y; }
@@ -797,7 +837,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       const o2Overlay = wantsO2
         ? o2OverlayMarkup(t0, t1, dataStart, dataEnd, w, h, !!opts.clip, overlayId, clipPoly)
         : '';
-      return { markup: o2Overlay + thresholds + ghosts + eventMarks + lines, min: domainMin, max: domainMax, ghostYs };
+      return { markup: feedShades + o2Overlay + thresholds + ghosts + eventMarks + lines, min: domainMin, max: domainMax, ghostYs };
     }
 
     // Tracker-style hypnogram: rounded bars in three lanes (awake / light / deep).
@@ -809,6 +849,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         .map(e => `<line class="evline" x1="${xOf(e.x).toFixed(2)}" x2="${xOf(e.x).toFixed(2)}" y1="0" y2="${h}"><title>${esc(eventMarkLabel(e))}</title></line>`
           + `<circle class="evflag" cx="${xOf(e.x).toFixed(2)}" cy="3" r="2"/>`)
         .join('');
+      const feedShades = feedWindowMarkup(t0, t1, dataStart, dataEnd, w, h, !!opts.clip);
       const o2Overlay = '';
       const lanes = { awake: h * 0.2, light: h * 0.5, deep: h * 0.8 };
       // Gradients keyed to lane positions (userSpaceOnUse), so a connector
@@ -858,7 +899,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
           const y = lanes[anchor.level].toFixed(2);
           return `<line class="ghostline${gapWarn(g) ? ' warn' : ''}" x1="${x0.toFixed(2)}" x2="${x1.toFixed(2)}" y1="${y}" y2="${y}"/>`;
         }).join('');
-      return { markup: defs + o2Overlay + ghosts + eventMarks + connectors.join('') + bars, ghostYs };
+      return { markup: feedShades + defs + o2Overlay + ghosts + eventMarks + connectors.join('') + bars, ghostYs };
     }
 
     function renderChart(key) {
@@ -1300,7 +1341,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       .sort((a, b) => a.x - b.x);
     function feedTotalsText(feeds) {
       const ml = feeds.reduce((a, f) => a + (feedAmountMl(f) || 0), 0);
-      const mins = feeds.reduce((a, f) => a + (f.duration_min || 0), 0);
+      const mins = feeds.reduce((a, f) => a + (f.method === 'nursing' ? ((window.owletFeedDurationMin && window.owletFeedDurationMin(f)) || f.duration_min || 0) : 0), 0);
       const parts = [];
       if (ml) parts.push(fmtMl(ml) || (Math.round(ml) + ' ml'));
       if (mins) parts.push(Math.round(mins) + 'm nursed');
@@ -1316,6 +1357,10 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
     let feedThickenerName = localStorage.getItem('owletFeedThickenerName') || 'Nutilis';
     let feedCareNoteDraft = '';
     let feedSolidsNoteDraft = '';
+    let feedStartDraft = '';
+    let feedEndDraft = '';
+    let feedUseDuration = false;
+    let feedEditId = null;
     let skipFeedNoteCapture = false;
 
     function feedWhatText(f) {
@@ -1339,8 +1384,10 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       return feeds.map(f => {
         const day = new Date(f.x).toDateString() === new Date().toDateString()
           ? '' : new Date(f.x).toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ';
-        return `<div class="row feed-history-row">
-          <span>${day}${fmtClock(new Date(f.x))}</span>
+        const windowLabel = window.owletFormatFeedWindow ? window.owletFormatFeedWindow(f) : `${day}${fmtClock(new Date(f.x))}`;
+        const inProgress = window.owletFeedWindow && window.owletFeedWindow(f) && window.owletFeedWindow(f).inProgress;
+        return `<div class="row feed-history-row${inProgress ? ' in-progress' : ''}" ${SHARE_MODE ? '' : `data-feed-edit="${f.id}"`}>
+          <span>${esc(windowLabel)}</span>
           <span class="mut">${feedWhatText(f)}</span>
           <b></b>
           ${SHARE_MODE ? '' : `<button type="button" class="row-del" data-del="${f.id}" title="Remove this feed">✕</button>`}
@@ -1358,7 +1405,8 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       return feeds.map(f => {
         const cx = x(f.x).toFixed(1);
         if (f.method === 'nursing') {
-          const r = (3.5 + 3.5 * Math.min(1, (f.duration_min || 10) / 30)).toFixed(1);
+          const nurseMin = (window.owletFeedDurationMin && window.owletFeedDurationMin(f)) || f.duration_min || 10;
+          const r = (3.5 + 3.5 * Math.min(1, nurseMin / 30)).toFixed(1);
           return `<circle cx="${cx}" cy="${cy}" r="${r}" class="fm-nurse"><title>${fmtClock(new Date(f.x))} — ${feedWhatText(f)}</title></circle>`;
         }
         if (f.method === 'solids') {
@@ -1389,6 +1437,19 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       }
       if (el('feedCareNote')) feedCareNoteDraft = el('feedCareNote').value || '';
       if (el('feedNote')) feedSolidsNoteDraft = el('feedNote').value || '';
+      if (el('feedStart')) feedStartDraft = el('feedStart').value || '';
+      if (el('feedEnd')) feedEndDraft = el('feedEnd').value || '';
+      if (el('feedUseDuration')) feedUseDuration = !!el('feedUseDuration').checked;
+      if (el('feedDurationMin')) feedMin = Number(el('feedDurationMin').value) || feedMin;
+    }
+    function localDateTimeValue(date, withSeconds) {
+      const stamp = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+      return withSeconds ? `${stamp}:${pad(date.getSeconds())}` : stamp;
+    }
+    function parseLocalDateTime(value) {
+      if (!value) return null;
+      const parsed = new Date(value);
+      return Number.isFinite(parsed.getTime()) ? parsed : null;
     }
     function feedSheet() {
       captureFeedNoteDrafts();
@@ -1457,10 +1518,10 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
           <div class="feed-quick" id="feedQuickMl">${bottleQuick}</div>
           ${thickenerBlock}`;
       } else if (feedType === 'nursing') {
-        amountBlock = `<div class="feed-amt-head"><h3 class="section-title">Time on</h3>
+        amountBlock = `${feedUseDuration ? `<div class="feed-amt-head"><h3 class="section-title">Time on</h3>
             <b id="feedAmtOut">${feedMin} min</b></div>
           <input type="range" id="feedAmt" class="feed-slider" min="1" max="45" step="1" value="${feedMin}" />
-          <div class="feed-slider-scale"><span>1 min</span><span>20 min</span><span>45 min</span></div>
+          <div class="feed-slider-scale"><span>1 min</span><span>20 min</span><span>45 min</span></div>` : ''}
           <div class="feed-topup">
             <label class="feed-check"><input type="checkbox" id="feedTopUpOn" ${feedTopUpOn ? 'checked' : ''} /> Bottle top-up (ml)</label>
             ${feedTopUpOn ? `<div class="feed-amt-head"><h3 class="section-title">Top-up amount (ml)</h3>
@@ -1478,8 +1539,19 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
           <textarea id="feedNote" class="feed-note" rows="3" placeholder="oatmeal, pears… (optional)">${esc(feedSolidsNoteDraft)}</textarea>`;
       }
       const now = new Date();
-      const localStamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}T${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const timeStep = FEED_UNITS.timeInputStepSeconds || 1;
+      const startValue = feedStartDraft || localDateTimeValue(now, true);
+      const endValue = feedEndDraft || '';
+      const openFeed = careEvents.find(event => event.kind === 'Feeding' && window.owletFeedWindow && window.owletFeedWindow(event) && window.owletFeedWindow(event).inProgress);
+      const inProgressBanner = openFeed
+        ? `<div class="feed-in-progress"><b>Feed in progress</b>
+            <span>${esc(window.owletFormatFeedWindow ? window.owletFormatFeedWindow(openFeed) : 'Feed in progress')}</span>
+            ${SHARE_MODE ? '' : `<div class="feed-logrow"><button class="o2-action" id="feedEndNow" type="button" data-feed-end="${openFeed.id}">End feed now</button></div>`}</div>`
+        : '';
       const history = feedHistoryRows();
+      const startLabel = FEED_UNITS.startFieldLabel || 'Start';
+      const endLabel = FEED_UNITS.endFieldLabel || 'End';
+      const nowLabel = FEED_UNITS.nowButtonLabel || 'Now';
       const logForm = SHARE_MODE ? '' : `
         <h3 class="section-title" style="margin:14px 0 8px">Type</h3>
         <div class="flow-presets" id="feedTypes">${typeSeg}</div>
@@ -1487,17 +1559,121 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         <h3 class="section-title" style="margin:14px 0 8px">Note</h3>
         <div class="feed-note-chips" id="feedNoteChips">${feedNoteQuick}</div>
         <textarea id="feedCareNote" class="feed-note" rows="3" placeholder="spit-up, extra top-up… (optional)">${esc(feedCareNoteDraft)}</textarea>
+        <div class="feed-time-block">
+          <div class="feed-time-row">
+            <label>${esc(startLabel)} <input type="datetime-local" id="feedStart" step="${timeStep}" value="${esc(startValue)}" /></label>
+            <button type="button" class="feed-now-btn" id="feedStartNow">${esc(nowLabel)}</button>
+          </div>
+          <div class="feed-time-row">
+            <label>${esc(endLabel)} <input type="datetime-local" id="feedEnd" step="${timeStep}" value="${esc(endValue)}" /></label>
+            <button type="button" class="feed-now-btn" id="feedEndNowBtn">${esc(nowLabel)}</button>
+          </div>
+          <label class="feed-check"><input type="checkbox" id="feedUseDuration" ${feedUseDuration ? 'checked' : ''} /> Enter duration instead of an end time</label>
+          ${feedUseDuration && feedType !== 'nursing' ? `<label>${esc(FEED_UNITS.durationFieldLabel || 'Duration (min)')} <input type="number" id="feedDurationMin" min="1" max="${FEED_UNITS.durationMaxMinutes || 180}" step="1" value="${feedMin}" /></label>` : ''}
+          <p class="feed-duration-note" id="feedDurationNote">Leave End empty to start a feed now and finish it later. Duration is filled in from Start and End. Older entries can still use a duration.</p>
+        </div>
         <div class="feed-logrow">
-          <label>at <input type="datetime-local" id="feedTime" value="${localStamp}" /></label>
-          <button class="o2-action" id="feedLog" type="button">Log feed</button>
+          <button class="o2-action" id="feedLog" type="button">${feedEditId ? 'Save feed' : 'Log feed'}</button>
+          ${feedEditId ? '<button class="o2-action" id="feedEditCancel" type="button">Cancel edit</button>' : ''}
         </div>`;
       openSheet('Feeds',
         `${summary}
+        ${inProgressBanner}
         ${logForm}
         ${history ? '<h3 class="section-title" style="margin-top:18px">Last few days</h3>' + history : ''}
         <p class="note">Feeds feed the insights: the prep card counts the day, the evening report
-          totals it, and Rhythms watches how O₂ behaves around feeds.${SHARE_MODE ? '' : ' ✕ removes a mistake.'}</p>`);
+          totals it, and Rhythms watches how O₂ behaves around feeds.${SHARE_MODE ? '' : ' Tap a feed to edit the start and end. ✕ removes a mistake.'}</p>`);
       if (SHARE_MODE) return;
+      const refreshDurationNote = () => {
+        const note = el('feedDurationNote');
+        if (!note) return;
+        const start = parseLocalDateTime(el('feedStart') && el('feedStart').value);
+        const end = parseLocalDateTime(el('feedEnd') && el('feedEnd').value);
+        if (start && end && end > start) {
+          const minutes = Math.round(((end - start) / 60000) * 10) / 10;
+          note.textContent = `Duration ${minutes} min, from Start and End.`;
+        } else if (start && !end && el('feedUseDuration') && el('feedUseDuration').checked) {
+          note.textContent = `Using the duration entered above (${feedMin} min).`;
+        } else if (start && !end) {
+          note.textContent = 'No end yet — this will be saved as a feed in progress.';
+        } else {
+          note.textContent = 'Leave End empty to start a feed now and finish it later. Duration is filled in from Start and End.';
+        }
+      };
+      const setNow = fieldId => {
+        if (el(fieldId)) el(fieldId).value = localDateTimeValue(new Date(), true);
+        refreshDurationNote();
+      };
+      if (el('feedStartNow')) el('feedStartNow').addEventListener('click', () => setNow('feedStart'));
+      if (el('feedEndNowBtn')) el('feedEndNowBtn').addEventListener('click', () => setNow('feedEnd'));
+      if (el('feedStart')) el('feedStart').addEventListener('change', refreshDurationNote);
+      if (el('feedEnd')) el('feedEnd').addEventListener('change', refreshDurationNote);
+      if (el('feedUseDuration')) el('feedUseDuration').addEventListener('change', () => {
+        feedUseDuration = !!el('feedUseDuration').checked;
+        skipFeedNoteCapture = false;
+        captureFeedNoteDrafts();
+        feedSheet();
+      });
+      if (el('feedDurationMin')) el('feedDurationMin').addEventListener('change', event => {
+        feedMin = Math.max(1, Math.round(Number(event.target.value) || feedMin));
+        localStorage.setItem('owletFeedMin', String(feedMin));
+        refreshDurationNote();
+      });
+      refreshDurationNote();
+      if (el('feedEndNow')) el('feedEndNow').addEventListener('click', async () => {
+        const id = el('feedEndNow').getAttribute('data-feed-end');
+        el('feedEndNow').disabled = true;
+        try {
+          const response = await window.owletFetch('/api/events/' + id, {
+            method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ends_at: new Date().toISOString() }),
+          });
+          if (!response.ok) throw new Error(String(response.status));
+          feedStartDraft = '';
+          feedEndDraft = '';
+          skipFeedNoteCapture = true;
+          await loadEvents();
+          skipFeedNoteCapture = true;
+          feedSheet();
+          refresh();
+        } catch (error) {
+          el('feedEndNow').disabled = false;
+          alert('Could not end the feed — try again.');
+        }
+      });
+      if (el('feedEditCancel')) el('feedEditCancel').addEventListener('click', () => {
+        feedEditId = null;
+        feedStartDraft = '';
+        feedEndDraft = '';
+        feedUseDuration = false;
+        feedCareNoteDraft = '';
+        feedSolidsNoteDraft = '';
+        skipFeedNoteCapture = true;
+        feedSheet();
+      });
+      el('sheetBody').querySelectorAll('[data-feed-edit]').forEach(row => {
+        row.addEventListener('click', event => {
+          if (event.target.closest && event.target.closest('[data-del]')) return;
+          const feed = careEvents.find(item => String(item.id) === String(row.getAttribute('data-feed-edit')));
+          if (!feed) return;
+          feedEditId = feed.id;
+          feedType = feed.method || 'bottle';
+          feedStartDraft = localDateTimeValue(new Date(feed.at), true);
+          const windowInfo = window.owletFeedWindow ? window.owletFeedWindow(feed) : null;
+          feedEndDraft = windowInfo && windowInfo.end && !windowInfo.inProgress
+            ? localDateTimeValue(new Date(windowInfo.end), true) : '';
+          feedUseDuration = !feedEndDraft && !!feed.duration_min;
+          feedCareNoteDraft = feed.note || '';
+          if (feed.amount_ml) feedMl = Math.round(feed.amount_ml);
+          if (feed.duration_min) feedMin = Math.round(feed.duration_min);
+          feedTopUpOn = feed.method === 'nursing' && !!feed.amount_ml;
+          feedThickenerOn = !!feed.thickener_ml;
+          if (feed.thickener_ml) feedThickenerMl = Math.round(feed.thickener_ml);
+          if (feed.thickener_name) feedThickenerName = feed.thickener_name;
+          skipFeedNoteCapture = true;
+          feedSheet();
+        });
+      });
       el('feedTypes').addEventListener('click', event => {
         const type = event.target.dataset && event.target.dataset.ftype;
         if (!type) return;
@@ -1593,14 +1769,30 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       });
       el('feedLog').addEventListener('click', async () => {
         el('feedLog').disabled = true;
-        const timeText = el('feedTime').value || localStamp;
-        const at = new Date(timeText);
-        if (!Number.isFinite(at.getTime())) {
+        const start = parseLocalDateTime(el('feedStart') && el('feedStart').value);
+        const endText = (el('feedEnd') && el('feedEnd').value) || '';
+        const end = endText ? parseLocalDateTime(endText) : null;
+        if (!start) {
           el('feedLog').disabled = false;
-          alert('Please choose a valid feed time.');
+          alert('Please choose a valid feed start time.');
           return;
         }
-        const payload = { kind: 'Feeding', at: at.toISOString(), method: feedType };
+        if (endText && !end) {
+          el('feedLog').disabled = false;
+          alert('Please choose a valid feed end time.');
+          return;
+        }
+        if (end && end <= start) {
+          el('feedLog').disabled = false;
+          alert('The feed end must be after the start.');
+          return;
+        }
+        const payload = { kind: 'Feeding', at: start.toISOString(), method: feedType };
+        if (end) payload.ends_at = end.toISOString();
+        else if (feedEditId) payload.ends_at = null;
+        if (!end && el('feedUseDuration') && el('feedUseDuration').checked && feedType !== 'nursing') {
+          payload.duration_min = feedMin;
+        }
         const careNote = (el('feedCareNote') && el('feedCareNote').value.trim()) || '';
         const solidsNote = (el('feedNote') && el('feedNote').value.trim()) || '';
         payload.note = [solidsNote, careNote].filter(Boolean).join(' · ');
@@ -1618,7 +1810,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
           }
           payload.amount_ml = amount;
         } else if (feedType === 'nursing') {
-          payload.duration_min = feedMin;
+          if (!end && el('feedUseDuration') && el('feedUseDuration').checked) payload.duration_min = feedMin;
           if (feedTopUpOn) {
             const topUp = window.owletClampTopUpMl
               ? window.owletClampTopUpMl(el('feedTopUpInput') ? el('feedTopUpInput').value : feedTopUpMl)
@@ -1644,15 +1836,20 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
           payload.thickener_name = ((el('feedThickenerName') && el('feedThickenerName').value) || feedThickenerName || 'Nutilis').trim();
         }
         try {
-          const response = await window.owletFetch('/api/events', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
+          const response = await window.owletFetch(feedEditId ? '/api/events/' + feedEditId : '/api/events', {
+            method: feedEditId ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
           });
           if (!response.ok) throw new Error(String(response.status));
           feedCareNoteDraft = '';
           feedSolidsNoteDraft = '';
+          feedStartDraft = '';
+          feedEndDraft = '';
+          feedUseDuration = false;
+          feedEditId = null;
           skipFeedNoteCapture = true;
           await loadEvents();
+          skipFeedNoteCapture = true;
           feedSheet();     // sheet reflects the new feed immediately
           refresh();       // chips/prep card catch up in the background
         } catch (error) {
