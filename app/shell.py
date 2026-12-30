@@ -1589,7 +1589,16 @@ SHELL_JS = """<script>
     if (dip.status === 'interrupted_motion' || dip.ended_at_motion) return 'ended at motion';
     return 'unresolved';
   }
-  var FOCUS_DIP_TRACE_PAD_MS = 5000;
+  var FOCUS_DIP_WINDOW_SECONDS = [120, 300, 600, 900, 1200];
+  var FOCUS_DIP_WINDOW_FALLBACK_STEP_SECONDS = 300;
+  var FOCUS_DIP_LEAD_SECONDS = 15;
+  var FOCUS_DIP_ALIGN_SECONDS = 30;
+  var FOCUS_DIP_GRID_SECONDS = 5;
+  var FOCUS_DIP_FULL_CLOCK_SECONDS = 30;
+  var FOCUS_DIP_SHORT_WINDOW_SECONDS = 120;
+  var FOCUS_DIP_LABEL_STEPS_SECONDS = [5, 10, 15, 30, 60];
+  var FOCUS_DIP_LABEL_PLOT_PX = 520;
+  var FOCUS_DIP_LABEL_MIN_GAP_PX = 52;
   var FOCUS_DIP_GAP_MS = 90000;
   var FOCUS_DIP_MIN_DURATION_SECONDS = 45;
   var FOCUS_MOVEMENT_ARTIFACT_THRESHOLD = 15;
@@ -1599,10 +1608,67 @@ SHELL_JS = """<script>
     '1': { cls: 'awake', label: 'Awake', fill: 'var(--awake)' },
     '0': { cls: 'inactive', label: 'Inactive', fill: 'var(--nodata)' }
   };
+  function focusLocalMidnightMs(stamp) {
+    var local = new Date(stamp);
+    local.setHours(0, 0, 0, 0);
+    return local.getTime();
+  }
+  function focusFloorLocalToStep(stamp, stepSeconds) {
+    var midnight = focusLocalMidnightMs(stamp);
+    var elapsed = (stamp - midnight) / 1000;
+    return midnight + Math.floor(elapsed / stepSeconds) * stepSeconds * 1000;
+  }
+  function focusCeilLocalToStep(stamp, stepSeconds) {
+    var floored = focusFloorLocalToStep(stamp, stepSeconds);
+    return floored >= stamp ? floored : floored + stepSeconds * 1000;
+  }
+  function focusChooseWindowSeconds(requiredSpanSeconds) {
+    var needed = Math.max(requiredSpanSeconds, 1);
+    for (var i = 0; i < FOCUS_DIP_WINDOW_SECONDS.length; i++) {
+      if (needed <= FOCUS_DIP_WINDOW_SECONDS[i]) return FOCUS_DIP_WINDOW_SECONDS[i];
+    }
+    return Math.ceil(needed / FOCUS_DIP_WINDOW_FALLBACK_STEP_SECONDS) * FOCUS_DIP_WINDOW_FALLBACK_STEP_SECONDS;
+  }
   function focusDipTraceBounds(dip) {
-    var start = Date.parse(dip.start_at) - FOCUS_DIP_TRACE_PAD_MS;
+    var episodeStart = Date.parse(dip.start_at);
     var closeAt = Date.parse(dip.recovery_at || dip.motion_at || dip.last_low_at);
-    return { start: start, end: closeAt + FOCUS_DIP_TRACE_PAD_MS };
+    var requiredStart = episodeStart - FOCUS_DIP_LEAD_SECONDS * 1000;
+    var requiredEnd = closeAt + FOCUS_DIP_LEAD_SECONDS * 1000;
+    var requiredSpan = (requiredEnd - requiredStart) / 1000;
+    var windowSeconds = focusChooseWindowSeconds(requiredSpan);
+    var alignMs = FOCUS_DIP_ALIGN_SECONDS * 1000;
+    var centre = requiredStart + (requiredEnd - requiredStart) / 2;
+    var start = focusFloorLocalToStep(centre - windowSeconds * 500, FOCUS_DIP_ALIGN_SECONDS);
+    var end = start + windowSeconds * 1000;
+    while (end < requiredEnd) {
+      start += alignMs;
+      end = start + windowSeconds * 1000;
+    }
+    while (start > requiredStart) {
+      var previous = start - alignMs;
+      var previousEnd = previous + windowSeconds * 1000;
+      if (previousEnd < requiredEnd) break;
+      start = previous;
+      end = previousEnd;
+    }
+    if (start > requiredStart || end < requiredEnd) {
+      windowSeconds = focusChooseWindowSeconds(Math.max(requiredSpan, (requiredEnd - start) / 1000));
+      start = focusFloorLocalToStep(requiredStart, FOCUS_DIP_ALIGN_SECONDS);
+      end = start + windowSeconds * 1000;
+      while (end < requiredEnd) {
+        windowSeconds = focusChooseWindowSeconds(windowSeconds + FOCUS_DIP_ALIGN_SECONDS);
+        end = start + windowSeconds * 1000;
+      }
+    }
+    return { start: start, end: end, windowSeconds: windowSeconds };
+  }
+  function focusDipLabelStepSeconds(windowSeconds) {
+    for (var i = 0; i < FOCUS_DIP_LABEL_STEPS_SECONDS.length; i++) {
+      var step = FOCUS_DIP_LABEL_STEPS_SECONDS[i];
+      var gap = FOCUS_DIP_LABEL_PLOT_PX * step / Math.max(windowSeconds, 1);
+      if (gap >= FOCUS_DIP_LABEL_MIN_GAP_PX) return step;
+    }
+    return FOCUS_DIP_LABEL_STEPS_SECONDS[FOCUS_DIP_LABEL_STEPS_SECONDS.length - 1];
   }
   function focusSleepStateKey(row) {
     return String(row && row.sleep_state != null ? row.sleep_state : '');
@@ -1695,10 +1761,11 @@ SHELL_JS = """<script>
       if (o2Tick % 5 === 0) o2Labels.push('<span style="top:' + ((gy / 92) * 100).toFixed(1) + '%">' + o2Tick + '%</span>');
     }
     var spanMs = Math.max(1, bounds.end - bounds.start);
-    var xMinor = spanMs > 10 * 60 * 1000 ? 30 * 1000 : 10 * 1000;
-    for (var tickAt = Math.ceil(bounds.start / xMinor) * xMinor; tickAt <= bounds.end; tickAt += xMinor) {
+    var xMinor = FOCUS_DIP_GRID_SECONDS * 1000;
+    for (var tickAt = focusCeilLocalToStep(bounds.start, FOCUS_DIP_GRID_SECONDS); tickAt <= bounds.end; tickAt += xMinor) {
       var gx = ((tickAt - bounds.start) / spanMs) * 360;
-      grid += '<line class="chart-grid" x1="' + gx.toFixed(1) + '" x2="' + gx.toFixed(1) + '" y1="0" y2="92"/>';
+      var major = new Date(tickAt).getSeconds() % FOCUS_DIP_FULL_CLOCK_SECONDS === 0;
+      grid += '<line class="chart-grid' + (major ? ' major' : '') + '" x1="' + gx.toFixed(1) + '" x2="' + gx.toFixed(1) + '" y1="0" y2="92"/>';
     }
     var svg = '<svg viewBox="0 0 360 92" preserveAspectRatio="none" aria-hidden="true">'
       + focusSleepBandsSvg(windowRows, bounds.start, bounds.end)
@@ -1709,9 +1776,25 @@ SHELL_JS = """<script>
       + focusOverlayPolyline(hrpts, bounds.start, bounds.end, hr.lo, hr.hi, 'var(--series-hr)')
       + focusOverlayPolyline(o2pts, bounds.start, bounds.end, o2.lo, o2.hi, 'var(--o2-on)')
       + '</svg>';
-    var ticks = [0, 0.25, 0.5, 0.75, 1].map(function (frac) {
-      return '<span>' + focusClockSeconds(new Date(bounds.start + frac * (bounds.end - bounds.start)).toISOString()) + '</span>';
-    }).join('');
+    var labelStep = focusDipLabelStepSeconds(bounds.windowSeconds || Math.round(spanMs / 1000));
+    var tickLabels = [];
+    for (var labelAt = focusCeilLocalToStep(bounds.start, labelStep); labelAt <= bounds.end; labelAt += labelStep * 1000) {
+      var labelDate = new Date(labelAt);
+      var fullClock = labelDate.getSeconds() % FOCUS_DIP_FULL_CLOCK_SECONDS === 0;
+      var label = fullClock
+        ? focusClockSeconds(labelDate.toISOString())
+        : (':' + String(labelDate.getSeconds()).padStart(2, '0'));
+      var leftPct = ((labelAt - bounds.start) / spanMs) * 100;
+      var edgeClass = labelAt <= bounds.start ? ' start' : (labelAt >= bounds.end ? ' end' : '');
+      tickLabels.push('<span class="' + (fullClock ? 'major' : 'minor') + edgeClass
+        + '" style="left:' + leftPct.toFixed(2) + '%">' + label + '</span>');
+    }
+    var ticks = tickLabels.join('');
+    var windowMinutes = Math.round((bounds.windowSeconds || spanMs / 1000) / 60);
+    var axisCaption = windowMinutes + '-min window'
+      + (labelStep > FOCUS_DIP_GRID_SECONDS
+        ? ', ' + FOCUS_DIP_GRID_SECONDS + ' s gridlines, labels every ' + labelStep + ' s'
+        : '');
     var moveLo = mvvals.length ? Math.min.apply(null, mvvals) : 0;
     var moveHi = mvvals.length ? Math.max.apply(null, mvvals) : 0;
     var moveSource = (shellPrefs() || {}).movement_source === 'bucket' ? 'bucket' : 'raw';
@@ -1720,6 +1803,7 @@ SHELL_JS = """<script>
       + '<span>HR ' + hr.shownLo.toFixed(0) + '–' + hr.shownHi.toFixed(0) + '</span></div>'
       + '<div class="focus-dip-plot">' + svg + '<div class="focus-dip-ylabels">' + o2Labels.join('') + '</div></div>'
       + '<div class="focus-dip-ticks">' + ticks + '</div>'
+      + '<div class="focus-dip-axis-caption">' + axisCaption + '</div>'
       + '<div class="focus-dip-legend">'
       + '<span class="o2">O₂ %</span><span class="hr">HR bpm</span>'
       + '<span class="mv">Movement ' + moveSource + ' ' + Math.round(moveLo) + '–' + Math.round(moveHi) + '</span>'

@@ -457,10 +457,17 @@ body.themed * { box-sizing: border-box; }
 .focus-dip-filter button { all: unset; cursor: pointer; font-size: 12px; font-weight: 600;
   color: var(--dim); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--surface-line); }
 .focus-dip-filter button.active { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
-.focus-dip-scale, .focus-dip-ticks, .focus-dip-legend { display: flex; justify-content: space-between;
+.focus-dip-scale, .focus-dip-legend { display: flex; justify-content: space-between;
   gap: 8px; color: var(--faint); font-size: 10.5px; font-variant-numeric: tabular-nums; }
 .focus-dip-scale { margin-bottom: 3px; }
-.focus-dip-ticks { margin-top: 3px; }
+.focus-dip-ticks { position: relative; height: 16px; margin-top: 3px; margin-right: 28px;
+  color: var(--faint); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.focus-dip-ticks span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
+.focus-dip-ticks span.start { transform: none; }
+.focus-dip-ticks span.end { transform: translateX(-100%); }
+.focus-dip-ticks .major { font-weight: 700; color: var(--dim); }
+.focus-dip-ticks .minor { font-size: 9px; color: var(--faint); }
+.focus-dip-axis-caption { margin-top: 2px; color: var(--faint); font-size: 10.5px; }
 .focus-dip-legend { margin-top: 4px; flex-wrap: wrap; justify-content: flex-start; gap: 8px 12px; }
 .focus-dip-legend .o2 { color: var(--o2-on); }
 .focus-dip-legend .hr { color: var(--series-hr); }
