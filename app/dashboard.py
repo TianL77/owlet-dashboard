@@ -2107,13 +2107,13 @@ DATA_BODY = r"""
         };
         if (oxygenAxis) {
           scale.grid = {
+            ...(scale.grid || {}),
             display: true,
             drawOnChartArea: true,
             color(context) {
               const value = Number(context.tick?.value);
-              return Math.abs(value % 5) < 0.001 ? 'rgba(120,120,120,0.16)' : 'rgba(120,120,120,0.05)';
-            },
-            ...(scale.grid || {})
+              return Math.abs(value % 5) < 0.001 ? 'rgba(90,90,90,0.28)' : 'rgba(120,120,120,0.07)';
+            }
           };
         }
       });

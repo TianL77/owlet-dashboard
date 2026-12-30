@@ -78,9 +78,12 @@ DAILY_GRAPHS_PER_PAGE = 4
 COMPACT_CHART_HEIGHT_MM = 28
 COMPACT_LABEL_MIN_GAP_MM = 18
 GRAPH_SECTION_MIN_SPACE_MM = 58
-COMPACT_GRAPH_BLOCK_MM = 64
+COMPACT_GRAPH_BLOCK_MM = 68
 O2_AXIS_MAJOR_STEP_PERCENT = 5
 O2_AXIS_MINOR_STEP_PERCENT = 1
+PDF_O2_LABEL_STEP_PERCENT = 1
+PDF_O2_LABEL_CROWDED_STEP_PERCENT = 2
+PDF_O2_LABEL_MIN_GAP_MM = 2.3
 PDF_DIP_MINOR_TICK_SECONDS = 10
 PDF_DIP_MAJOR_TICK_SECONDS = 30
 PDF_LONG_CHART_MINOR_TICK_MINUTES = 15
@@ -98,10 +101,12 @@ PDF_GRAPH_LEGEND = (
     "Blue = oxygen, purple = heart rate, gold = movement. "
     "Dashed lines mark the warning and critical oxygen levels."
 )
+PDF_SUMMARY_STRETCH_COUNT_LABEL = "Long low-O2 stretches ({seconds} s+)"
 PDF_SUMMARY_RANKING_NOTE = (
     "Listed and ranked by time actually below the warning level, then the "
-    "longest single dip. A cluster span is not one continuous dip."
+    "longest single dip."
 )
+PDF_LEGEND_TEXT_COLOR = (30, 30, 30)
 
 
 def seconds_below_warn_per_hour_label(warn: int) -> str:

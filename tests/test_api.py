@@ -540,6 +540,9 @@ async def test_dashboard_endpoint_serves_html(tmp_path):
     assert response.status_code == 200
     assert "Owlet Dashboard" in response.text
     assert "/api/readings" in response.text
+    assert "rgba(90,90,90,0.28)" in response.text
+    assert "rgba(120,120,120,0.07)" in response.text
+    assert "color(context)" in response.text
     assert "All stored data" in response.text
     assert '<option selected value="24">24 hours</option>' in response.text
     assert '<option value="72">3 days</option>' in response.text

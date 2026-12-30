@@ -60,6 +60,11 @@ from app.oxygen_dip_labels import (
     GRAPH_SECTION_MIN_SPACE_MM,
     O2_AXIS_MAJOR_STEP_PERCENT,
     O2_AXIS_MINOR_STEP_PERCENT,
+    PDF_LEGEND_TEXT_COLOR,
+    PDF_O2_LABEL_CROWDED_STEP_PERCENT,
+    PDF_O2_LABEL_MIN_GAP_MM,
+    PDF_O2_LABEL_STEP_PERCENT,
+    PDF_SUMMARY_STRETCH_COUNT_LABEL,
     PDF_DIP_MAJOR_TICK_SECONDS,
     PDF_DIP_MINOR_TICK_SECONDS,
     PDF_LONG_CHART_MAJOR_TICK_MINUTES,
@@ -86,7 +91,6 @@ from app.oxygen_dip_labels import (
     NOTABLE_EPISODE_MIN_SECONDS,
     PDF_APPENDIX_TITLE,
     PDF_EPISODE_TABLE_TITLE,
-    PDF_GRAPH_LEGEND,
     PDF_GRAPH_SECTION_TITLE,
     PDF_LONG_DIP_TABLE_TITLE,
     PDF_RAW_DIP_APPENDIX_TITLE,
@@ -126,8 +130,15 @@ PDF_DIP_BLOCK_HEIGHT_MM = 102
 PDF_PAGE_BOTTOM_MM = 278
 PDF_AXIS_LEFT_GUTTER_MM = 18
 PDF_AXIS_RIGHT_GUTTER_MM = 24
-PDF_GRID_MINOR_COLOR = (232, 228, 220)
-PDF_GRID_MAJOR_COLOR = (206, 200, 190)
+PDF_AXIS_TITLE_ABOVE_MM = 3.6
+PDF_OVERLAY_TOP_PAD_MM = 6.0
+PDF_GRID_MINOR_COLOR = (226, 222, 214)
+PDF_GRID_MAJOR_COLOR = (168, 162, 152)
+PDF_GRID_MINOR_LINE_WIDTH = 0.08
+PDF_GRID_MAJOR_LINE_WIDTH = 0.18
+PDF_LEGEND_SWATCH_WIDTH_MM = 6.2
+PDF_LEGEND_SWATCH_GAP_MM = 1.4
+PDF_LEGEND_ITEM_GAP_MM = 3.2
 PDF_O2_AXIS_FLOOR = 70
 PDF_O2_AXIS_CEILING = 100
 PDF_INTERVAL_LABEL_MIN_COUNT = 4
@@ -704,6 +715,79 @@ def _time_tick_plan(span_seconds: float) -> tuple[int, int]:
     return PDF_DIP_MINOR_TICK_SECONDS, PDF_DIP_MAJOR_TICK_SECONDS
 
 
+def _o2_axis_label_step(o2_lo: float, o2_hi: float, height: float) -> float:
+    span = max(o2_hi - o2_lo, 1.0)
+    one_percent_gap = height / span
+    if one_percent_gap >= PDF_O2_LABEL_MIN_GAP_MM:
+        return float(PDF_O2_LABEL_STEP_PERCENT)
+    return float(PDF_O2_LABEL_CROWDED_STEP_PERCENT)
+
+
+def _draw_legend_line(
+    pdf: _DipReportPDF,
+    x: float,
+    y: float,
+    color: tuple[int, int, int],
+    *,
+    dashed: bool = False,
+) -> None:
+    pdf.set_draw_color(*color)
+    pdf.set_line_width(0.7)
+    if dashed:
+        pdf.set_dash_pattern(dash=1.0, gap=0.8)
+    pdf.line(x, y, x + PDF_LEGEND_SWATCH_WIDTH_MM, y)
+    pdf.set_dash_pattern()
+    pdf.set_line_width(0.2)
+
+
+def _draw_overlay_legend(
+    pdf: _DipReportPDF,
+    *,
+    o2_warn: int,
+    o2_critical: int,
+    movement_source: str,
+    move_lo: float,
+    move_hi: float,
+) -> None:
+    pdf.set_font("Helvetica", size=6.5)
+    pdf.set_text_color(*PDF_LEGEND_TEXT_COLOR)
+    items = (
+        (PDF_O2_COLOR, False, "O2 %"),
+        (PDF_HR_COLOR, False, "Heart rate"),
+        (
+            PDF_MOVE_COLOR,
+            False,
+            f"Movement {movement_source} {move_lo:.0f}-{move_hi:.0f}",
+        ),
+        (PDF_WARN_COLOR, True, f"{o2_warn}% warning"),
+        (PDF_CRITICAL_COLOR, True, f"{o2_critical}% critical"),
+        (PDF_MOVE_COLOR, True, f"movement {MOVEMENT_ARTIFACT_THRESHOLD}"),
+    )
+    row_y = pdf.get_y() + 2.2
+    x = pdf.l_margin
+    right = pdf.w - pdf.r_margin
+    for color, dashed, label in items:
+        label_width = pdf.get_string_width(label)
+        item_width = PDF_LEGEND_SWATCH_WIDTH_MM + PDF_LEGEND_SWATCH_GAP_MM + label_width
+        if x > pdf.l_margin and x + item_width > right:
+            row_y += 3.6
+            x = pdf.l_margin
+        _draw_legend_line(pdf, x, row_y, color, dashed=dashed)
+        pdf.set_text_color(*PDF_LEGEND_TEXT_COLOR)
+        pdf.text(x + PDF_LEGEND_SWATCH_WIDTH_MM + PDF_LEGEND_SWATCH_GAP_MM, row_y + 0.8, label)
+        x += item_width + PDF_LEGEND_ITEM_GAP_MM
+    pdf.set_y(row_y + 1.6)
+    pdf.set_font("Helvetica", size=6)
+    pdf.set_text_color(*PDF_LEGEND_TEXT_COLOR)
+    pdf.cell(16, 3.4, "Sleep:")
+    for state, label in PDF_SLEEP_LEGEND:
+        pdf.set_fill_color(*PDF_SLEEP_BAND_COLORS[state])
+        pdf.rect(pdf.get_x(), pdf.get_y() + 0.6, 3.0, 2.4, style="F")
+        pdf.set_x(pdf.get_x() + 3.6)
+        pdf.cell(pdf.get_string_width(label) + 3.4, 3.4, label)
+    pdf.ln(3.6)
+
+
 def _draw_overlay_grid(
     pdf: _DipReportPDF,
     *,
@@ -718,21 +802,23 @@ def _draw_overlay_grid(
 ) -> None:
     span = max(t1 - t0, 1)
     minor_step, major_step = _time_tick_plan(span)
-    pdf.set_line_width(0.1)
     first_minor = int(t0 // minor_step) * minor_step
     stamp = first_minor
     while stamp <= t1 + 0.001:
         if stamp >= t0 - 0.001:
             x = left + ((stamp - t0) / span) * width
             major = abs(stamp % major_step) < 0.001 or abs((stamp % major_step) - major_step) < 0.001
+            pdf.set_line_width(PDF_GRID_MAJOR_LINE_WIDTH if major else PDF_GRID_MINOR_LINE_WIDTH)
             pdf.set_draw_color(*(PDF_GRID_MAJOR_COLOR if major else PDF_GRID_MINOR_COLOR))
             pdf.line(x, top, x, top + height)
         stamp += minor_step
     for value in _step_values(o2_lo, o2_hi, float(O2_AXIS_MINOR_STEP_PERCENT)):
         y = _y_of(value, o2_lo, o2_hi, top, height)
         major = abs(value % O2_AXIS_MAJOR_STEP_PERCENT) < 0.001
+        pdf.set_line_width(PDF_GRID_MAJOR_LINE_WIDTH if major else PDF_GRID_MINOR_LINE_WIDTH)
         pdf.set_draw_color(*(PDF_GRID_MAJOR_COLOR if major else PDF_GRID_MINOR_COLOR))
         pdf.line(left, y, left + width, y)
+    pdf.set_line_width(0.2)
 
 
 def draw_dip_overlay_chart(
@@ -808,9 +894,9 @@ def draw_dip_overlay_chart(
         if len(samples) > 1:
             label_indexes.append(len(samples) - 1)
         label_indexes = sorted(set(label_indexes))
-        pdf.ln(4.0)
+        pdf.ln(PDF_OVERLAY_TOP_PAD_MM)
     else:
-        pdf.ln(4.0)
+        pdf.ln(PDF_OVERLAY_TOP_PAD_MM)
         label_indexes = thin_overlay_label_indexes(
             choose_overlay_label_indexes(len(samples), nadir_index),
             [float(sample["t"]) for sample in samples],
@@ -900,11 +986,13 @@ def draw_dip_overlay_chart(
 
     pdf.set_font("Helvetica", size=6)
     pdf.set_text_color(*PDF_O2_COLOR)
-    pdf.text(pdf.l_margin, top - 0.4, "O2 %")
+    pdf.text(pdf.l_margin, top - PDF_AXIS_TITLE_ABOVE_MM, "O2 %")
     last_o2_label_y = -100.0
-    for value in _step_values(o2_lo, o2_hi, float(O2_AXIS_MAJOR_STEP_PERCENT)):
+    o2_label_step = _o2_axis_label_step(o2_lo, o2_hi, height)
+    o2_label_gap = 2.0 if o2_label_step <= 1.0 else 2.4
+    for value in _step_values(o2_lo, o2_hi, o2_label_step):
         label_y = _y_of(value, o2_lo, o2_hi, top, height) + 1.1
-        if abs(label_y - last_o2_label_y) < 3.0:
+        if abs(label_y - last_o2_label_y) < o2_label_gap:
             continue
         pdf.text(pdf.l_margin, label_y, f"{value:.0f}")
         last_o2_label_y = label_y
@@ -912,7 +1000,7 @@ def draw_dip_overlay_chart(
     if not hr_ticks:
         hr_ticks = [hr_lo, hr_hi]
     pdf.set_text_color(*PDF_HR_COLOR)
-    pdf.text(left + width + PDF_RIGHT_HR_LABEL_OFFSET_MM, top - 0.4, "HR")
+    pdf.text(left + width + PDF_RIGHT_HR_LABEL_OFFSET_MM, top - PDF_AXIS_TITLE_ABOVE_MM, "HR")
     last_hr_label_y = -100.0
     for value in hr_ticks[:4]:
         label_y = _y_of(value, hr_lo, hr_hi, top, height) + 1.1
@@ -928,7 +1016,7 @@ def draw_dip_overlay_chart(
     if not mv_ticks:
         mv_ticks = [mv_lo, mv_hi]
     pdf.set_text_color(*PDF_MOVE_COLOR)
-    pdf.text(left + width + PDF_RIGHT_MOVE_LABEL_OFFSET_MM, top - 0.4, "Mv")
+    pdf.text(left + width + PDF_RIGHT_MOVE_LABEL_OFFSET_MM, top - PDF_AXIS_TITLE_ABOVE_MM, "Mv")
     last_mv_label_y = -100.0
     for value in mv_ticks[:4]:
         label_y = _y_of(value, mv_lo, mv_hi, top, height) + 1.1
@@ -1013,28 +1101,14 @@ def draw_dip_overlay_chart(
     if show_legend:
         move_lo = min(mv_vals) if mv_vals else 0
         move_hi = max(mv_vals) if mv_vals else 0
-        pdf.set_font("Helvetica", size=6.5)
-        pdf.set_text_color(50, 50, 50)
-        pdf.multi_cell(
-            0,
-            3.4,
-            (
-                f"O2 % (left)   Heart rate (right)   Movement {movement_source} "
-                f"{move_lo:.0f}-{move_hi:.0f}   {o2_warn}% warning   "
-                f"{o2_critical}% critical   movement {MOVEMENT_ARTIFACT_THRESHOLD}"
-            ),
-            new_x=XPos.LMARGIN,
-            new_y=YPos.NEXT,
+        _draw_overlay_legend(
+            pdf,
+            o2_warn=o2_warn,
+            o2_critical=o2_critical,
+            movement_source=movement_source,
+            move_lo=float(move_lo),
+            move_hi=float(move_hi),
         )
-        pdf.set_font("Helvetica", size=6)
-        pdf.set_text_color(70, 70, 70)
-        pdf.cell(16, 3.4, "Sleep:")
-        for state, label in PDF_SLEEP_LEGEND:
-            pdf.set_fill_color(*PDF_SLEEP_BAND_COLORS[state])
-            pdf.rect(pdf.get_x(), pdf.get_y() + 0.6, 3.0, 2.4, style="F")
-            pdf.set_x(pdf.get_x() + 3.6)
-            pdf.cell(pdf.get_string_width(label) + 3.4, 3.4, label)
-        pdf.ln(3.6)
 
     lowest = (
         f"lowest O2 {dip.lowest_oxygen:.1f}% at {format_clock(dip.lowest_oxygen_at, tz)}"
@@ -1483,21 +1557,22 @@ def _draw_key_findings_glance(
     pdf.cell(0, 5.5, GLOSSARY_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     pdf.set_font("Helvetica", size=8)
     pdf.set_text_color(40, 40, 40)
-    glossary_bits = []
     for entry in findings.get("glossary") or []:
         term = str(entry.get("term") or "").strip()
         meaning = str(entry.get("meaning") or "").strip()
         if term and meaning:
-            glossary_bits.append(meaning if meaning.lower().startswith(term.lower()) else f"{term}: {meaning}")
+            line = meaning if meaning.lower().startswith(term.lower()) else f"{term}: {meaning}"
         elif term:
-            glossary_bits.append(term)
-    pdf.multi_cell(
-        0,
-        3.8,
-        _pdf_safe("  |  ".join(glossary_bits)),
-        new_x=XPos.LMARGIN,
-        new_y=YPos.NEXT,
-    )
+            line = term
+        else:
+            continue
+        pdf.multi_cell(
+            0,
+            3.8,
+            _pdf_safe(line),
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
     pdf.set_font("Helvetica", size=8)
     pdf.set_text_color(70, 70, 70)
     pdf.multi_cell(
@@ -1754,18 +1829,23 @@ def _episode_is_notable(
     return False
 
 
-def _draw_graph_legend(pdf: _DipReportPDF) -> None:
-    pdf.set_font("Helvetica", size=8)
-    pdf.set_text_color(70, 70, 70)
-    pdf.multi_cell(0, 4, PDF_GRAPH_LEGEND, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-    pdf.set_font("Helvetica", size=6.5)
-    pdf.cell(18, 4, "Sleep:")
-    for state, label in PDF_SLEEP_LEGEND:
-        pdf.set_fill_color(*PDF_SLEEP_BAND_COLORS[state])
-        pdf.rect(pdf.get_x(), pdf.get_y() + 0.7, 3.2, 2.6, style="F")
-        pdf.set_x(pdf.get_x() + 4)
-        pdf.cell(pdf.get_string_width(label) + 4, 4, label)
-    pdf.ln(5)
+def _draw_graph_legend(
+    pdf: _DipReportPDF,
+    *,
+    o2_warn: int,
+    o2_critical: int,
+    movement_source: str,
+    move_lo: float,
+    move_hi: float,
+) -> None:
+    _draw_overlay_legend(
+        pdf,
+        o2_warn=o2_warn,
+        o2_critical=o2_critical,
+        movement_source=movement_source,
+        move_lo=move_lo,
+        move_hi=move_hi,
+    )
 
 
 def _draw_compact_dip_graphs(
@@ -1924,7 +2004,7 @@ def render_oxygen_dip_pdf(
     if summary_report:
         counts = (
             f"Raw dips: {report['raw_dip_count']}    "
-            f"Dips >= {min_duration_seconds}s: {filtered_count}    "
+            f"{PDF_SUMMARY_STRETCH_COUNT_LABEL.format(seconds=min_duration_seconds)}: {filtered_count}    "
             f"Lowest O2: {lowest_text}"
         )
     else:
