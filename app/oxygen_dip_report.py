@@ -74,10 +74,6 @@ from app.oxygen_dip_labels import (
     PDF_O2_LABEL_MIN_GAP_MM,
     PDF_O2_LABEL_STEP_PERCENT,
     PDF_SUMMARY_STRETCH_COUNT_LABEL,
-    PDF_DIP_MAJOR_TICK_SECONDS,
-    PDF_DIP_MINOR_TICK_SECONDS,
-    PDF_LONG_CHART_MAJOR_TICK_MINUTES,
-    PDF_LONG_CHART_MINOR_TICK_MINUTES,
     LABEL_AFTER_FEED,
     LABEL_DIP_COUNT,
     LABEL_DURATION,
@@ -113,14 +109,26 @@ from app.oxygen_dip_labels import (
     time_below_warn_label,
 )
 from app.oxygen_dip_summary import group_stretches_into_episodes
+from app.oxygen_dip_time_axis import (
+    EPISODE_GRAPH_GRID_SECONDS,
+    PDF_TIME_AXIS_LABEL_ROW_MM,
+    PDF_TIME_AXIS_ROTATED_LABEL_ROW_MM,
+    PDF_TIME_FULL_LABEL_FONT_SIZE,
+    PDF_TIME_SHORT_LABEL_FONT_SIZE,
+    PDF_TIME_SHORT_LABEL_ROTATION_DEG,
+    choose_episode_label_step_seconds,
+    episode_graph_window,
+    format_episode_tick_label,
+    format_episode_time_caption,
+    is_full_clock_tick,
+    iter_aligned_ticks,
+)
 from app.oxygen_dips import (
     BACKFILL_AVERAGE_WINDOW_SECONDS,
     CARE_EVENT_FEED_KIND,
-    DIP_TRACE_PAD_SECONDS,
     MOVEMENT_ARTIFACT_THRESHOLD,
     SUMMARY_MIN_DURATION_SECONDS,
     RawOxygenDip,
-    dip_trace_window,
     format_clock,
     movement_value,
     normalized_sleep_state,
@@ -753,13 +761,11 @@ def _step_values(lo: float, hi: float, step: float) -> list[float]:
     return values
 
 
-def _time_tick_plan(span_seconds: float) -> tuple[int, int]:
-    if span_seconds >= PDF_LONG_CHART_MAJOR_TICK_MINUTES * 60:
-        return (
-            PDF_LONG_CHART_MINOR_TICK_MINUTES * 60,
-            PDF_LONG_CHART_MAJOR_TICK_MINUTES * 60,
-        )
-    return PDF_DIP_MINOR_TICK_SECONDS, PDF_DIP_MAJOR_TICK_SECONDS
+def _draw_rotated_time_label(
+    pdf: _DipReportPDF, x: float, y: float, label: str
+) -> None:
+    with pdf.rotation(PDF_TIME_SHORT_LABEL_ROTATION_DEG, x, y):
+        pdf.text(x, y, label)
 
 
 def _o2_axis_label_step(o2_lo: float, o2_hi: float, height: float) -> float:
@@ -846,19 +852,18 @@ def _draw_overlay_grid(
     t1: float,
     o2_lo: float,
     o2_hi: float,
+    tz: tzinfo,
 ) -> None:
     span = max(t1 - t0, 1)
-    minor_step, major_step = _time_tick_plan(span)
-    first_minor = int(t0 // minor_step) * minor_step
-    stamp = first_minor
-    while stamp <= t1 + 0.001:
-        if stamp >= t0 - 0.001:
-            x = left + ((stamp - t0) / span) * width
-            major = abs(stamp % major_step) < 0.001 or abs((stamp % major_step) - major_step) < 0.001
-            pdf.set_line_width(PDF_GRID_MAJOR_LINE_WIDTH if major else PDF_GRID_MINOR_LINE_WIDTH)
-            pdf.set_draw_color(*(PDF_GRID_MAJOR_COLOR if major else PDF_GRID_MINOR_COLOR))
-            pdf.line(x, top, x, top + height)
-        stamp += minor_step
+    start = datetime.fromtimestamp(t0, tz=UTC)
+    end = datetime.fromtimestamp(t1, tz=UTC)
+    for tick in iter_aligned_ticks(start, end, tz, EPISODE_GRAPH_GRID_SECONDS):
+        stamp = tick.timestamp()
+        x = left + ((stamp - t0) / span) * width
+        major = is_full_clock_tick(tick, tz)
+        pdf.set_line_width(PDF_GRID_MAJOR_LINE_WIDTH if major else PDF_GRID_MINOR_LINE_WIDTH)
+        pdf.set_draw_color(*(PDF_GRID_MAJOR_COLOR if major else PDF_GRID_MINOR_COLOR))
+        pdf.line(x, top, x, top + height)
     for value in _step_values(o2_lo, o2_hi, float(O2_AXIS_MINOR_STEP_PERCENT)):
         y = _y_of(value, o2_lo, o2_hi, top, height)
         major = abs(value % O2_AXIS_MAJOR_STEP_PERCENT) < 0.001
@@ -881,7 +886,7 @@ def draw_dip_overlay_chart(
     show_legend: bool = True,
 ) -> tuple[datetime, datetime]:
     """Draw one compact overlay of O2, HR, and movement for a single raw dip."""
-    start, end = dip_trace_window(dip)
+    start, end, window_seconds = episode_graph_window(dip, tz)
     window = [
         row
         for row in readings
@@ -894,7 +899,7 @@ def draw_dip_overlay_chart(
             0,
             4,
             f"Trace window {format_clock(start, tz)} - {format_clock(end, tz)}  "
-            f"({DIP_TRACE_PAD_SECONDS}s before start to {DIP_TRACE_PAD_SECONDS}s after close)",
+            f"({window_seconds // 60}-min window)",
             new_x=XPos.LMARGIN,
             new_y=YPos.NEXT,
         )
@@ -970,6 +975,7 @@ def draw_dip_overlay_chart(
         t1=t1,
         o2_lo=o2_lo,
         o2_hi=o2_hi,
+        tz=tz,
     )
 
     _draw_polyline(
@@ -1093,51 +1099,58 @@ def draw_dip_overlay_chart(
 
     pdf.set_y(top + height + 1)
     tick_y = pdf.get_y()
-    pdf.set_font("Helvetica", size=6)
-    pdf.set_text_color(80, 80, 80)
-    labeled_xs: list[float] = []
-    occupied: list[tuple[float, float]] = []
-
-    def _clock_fits(text_x: float, text_width: float) -> bool:
-        return all(
-            text_x + text_width + 1.4 <= other_x or other_x + other_w + 1.4 <= text_x
-            for other_x, other_w in occupied
-        )
-
-    minor_step, major_step = _time_tick_plan(span)
-    first_tick = int(t0 // minor_step) * minor_step
-    stamp = first_tick
-    while stamp <= t1 + 0.001:
-        if stamp >= t0 - 0.001:
-            x = x_of(stamp)
-            major = abs(stamp % major_step) < 0.001 or abs((stamp % major_step) - major_step) < 0.001
-            pdf.set_draw_color(*PDF_TICK_COLOR)
-            pdf.line(x, top + height, x, top + height + (1.6 if major else 0.9))
-            if major:
-                tick_at = datetime.fromtimestamp(stamp, tz=UTC)
-                label = format_clock(tick_at, tz)
-                text_width = pdf.get_string_width(label)
+    pdf.set_font("Helvetica", size=PDF_TIME_SHORT_LABEL_FONT_SIZE)
+    short_label_width = pdf.get_string_width(":05")
+    pdf.set_font("Helvetica", "B", PDF_TIME_FULL_LABEL_FONT_SIZE)
+    full_label_width = pdf.get_string_width("00:00:00")
+    label_step, rotate_short_labels = choose_episode_label_step_seconds(
+        window_seconds,
+        width,
+        short_label_width_mm=short_label_width,
+        full_label_width_mm=full_label_width,
+    )
+    window_start = datetime.fromtimestamp(t0, tz=UTC)
+    window_end = datetime.fromtimestamp(t1, tz=UTC)
+    for tick in iter_aligned_ticks(window_start, window_end, tz, EPISODE_GRAPH_GRID_SECONDS):
+        x = x_of(tick.timestamp())
+        major = is_full_clock_tick(tick, tz)
+        pdf.set_draw_color(*PDF_TICK_COLOR)
+        pdf.line(x, top + height, x, top + height + (1.6 if major else 0.9))
+    for tick in iter_aligned_ticks(window_start, window_end, tz, label_step):
+        x = x_of(tick.timestamp())
+        full_clock = is_full_clock_tick(tick, tz)
+        label = format_episode_tick_label(tick, tz, full_clock=full_clock)
+        if full_clock:
+            pdf.set_font("Helvetica", "B", PDF_TIME_FULL_LABEL_FONT_SIZE)
+            pdf.set_text_color(35, 35, 35)
+            text_width = pdf.get_string_width(label)
+            text_x = min(max(x - text_width / 2, pdf.l_margin), pdf.w - pdf.r_margin - text_width)
+            pdf.text(text_x, tick_y + 3.2, label)
+        else:
+            pdf.set_font("Helvetica", size=PDF_TIME_SHORT_LABEL_FONT_SIZE)
+            pdf.set_text_color(90, 90, 90)
+            text_width = pdf.get_string_width(label)
+            if rotate_short_labels:
+                _draw_rotated_time_label(pdf, x, tick_y + 4.6, label)
+            else:
                 text_x = min(max(x - text_width / 2, pdf.l_margin), pdf.w - pdf.r_margin - text_width)
-                if _clock_fits(text_x, text_width):
-                    pdf.text(text_x, tick_y + 3.2, label)
-                    labeled_xs.append(x)
-                    occupied.append((text_x, text_width))
-        stamp += minor_step
-    start_label = format_clock(datetime.fromtimestamp(t0, tz=UTC), tz)
-    end_label = format_clock(datetime.fromtimestamp(t1, tz=UTC), tz)
-    start_width = pdf.get_string_width(start_label)
-    end_width = pdf.get_string_width(end_label)
-    if _clock_fits(left, start_width):
-        pdf.text(left, tick_y + 3.2, start_label)
-        occupied.append((left, start_width))
-    end_x = left + width - end_width
-    if _clock_fits(end_x, end_width):
-        pdf.text(end_x, tick_y + 3.2, end_label)
-    pdf.set_y(tick_y + 4.6)
+                pdf.text(text_x, tick_y + 3.0, label)
+    label_row = (
+        PDF_TIME_AXIS_ROTATED_LABEL_ROW_MM
+        if rotate_short_labels
+        else PDF_TIME_AXIS_LABEL_ROW_MM
+    )
+    pdf.set_y(tick_y + label_row)
     pdf.set_font("Helvetica", size=6)
     pdf.set_text_color(80, 80, 80)
     zone = "SAST" if getattr(tz, "key", "") == "Africa/Johannesburg" else timezone_label(tz)
-    pdf.cell(0, 3.2, f"Time ({zone})", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.cell(
+        0,
+        3.2,
+        format_episode_time_caption(zone, window_seconds, label_step),
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
 
     if not compact:
         pdf.set_font("Helvetica", size=6.5)

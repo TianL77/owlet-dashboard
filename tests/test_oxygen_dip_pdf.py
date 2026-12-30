@@ -225,9 +225,10 @@ async def test_pdf_per_dip_overlay_includes_zero_movement_and_window_bounds(bund
     assert "01:59:55" in text or "02:00:00" in text
     assert "peak movement 0" in text
     assert dip.peak_movement == 0
-    # 5s before 02:00:05 EDT start is 02:00:00; recovery 02:00:15 + 5s is 02:00:20.
+    # Episode graphs use a fixed 2-minute window with round clock labels.
+    assert "2-min window" in text
     assert "02:00:00" in text
-    assert "02:00:20" in text
+    assert ":05" in text
     assert PDF_INTERVAL_VALUES_CAPTION not in text
     assert "84.0" in text
     assert "146" in text
