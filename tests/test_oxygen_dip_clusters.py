@@ -182,6 +182,8 @@ def test_summary_report_lists_cluster_and_explains_the_word():
     assert "Heart rate" in text
     assert "90% warning" in text
     assert "86% critical" in text
+    assert "HR" in text
+    assert "Mv" in text
 
 
 def test_summary_report_keeps_a_true_144s_dip_distinct_from_a_cluster():
