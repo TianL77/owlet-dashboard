@@ -7,12 +7,14 @@ weekly reports cannot disagree.
 
 from __future__ import annotations
 
-from datetime import datetime, tzinfo
+from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
+from app.dip_notes import NOTE_MATCH_TOLERANCE_SECONDS, parse_note_time
 from app.models import OwletReading
 from app.oxygen_dip_summary import _live_monitored_samples
 from app.oxygen_dips import (
+    BACKFILL_SAMPLE_SECONDS,
     RawOxygenDip,
     _as_utc,
     dip_close_at,
@@ -24,8 +26,14 @@ from app.quality import is_offline_reading
 
 PERCENT_SCALE = 100.0
 SECONDS_PER_MINUTE = 60
+SECONDS_PER_HOUR = 3600
 COVERAGE_PERCENT_DECIMALS = 1
+AVERAGED_HOURS_DECIMALS = 1
 LOWEST_O2_DECIMALS = 1
+SOCK_RECONNECT_SUSPECT_SECONDS = 60
+HANDLING_READING_PAD_SECONDS = NOTE_MATCH_TOLERANCE_SECONDS
+LOWEST_REASON_RECONNECT = "just after the sock reconnected"
+LOWEST_REASON_HANDLING = "while being handled"
 
 
 def live_day_readings(readings: list[OwletReading]) -> list[OwletReading]:
@@ -62,6 +70,98 @@ def reading_in_windows(
 ) -> bool:
     stamp = _as_utc(reading.recorded_at)
     return any(start <= stamp <= end for start, end in windows)
+
+
+def reconnect_suspect_windows(
+    readings: list[OwletReading],
+) -> list[tuple[datetime, datetime]]:
+    from app.oxygen_dip_flags import _return_to_live_moments
+
+    window = timedelta(seconds=SOCK_RECONNECT_SUSPECT_SECONDS)
+    return [(moment, moment + window) for moment in _return_to_live_moments(readings)]
+
+
+def handling_suspect_windows(
+    care_events: list[dict[str, Any]] | None,
+) -> list[tuple[datetime, datetime]]:
+    from app.oxygen_dip_flags import _handling_events
+
+    pad = timedelta(seconds=HANDLING_READING_PAD_SECONDS)
+    windows: list[tuple[datetime, datetime]] = []
+    for event in _handling_events(care_events or []):
+        moment = parse_note_time(event.get("at"))
+        if moment is None:
+            continue
+        stamp = _as_utc(moment)
+        windows.append((stamp - pad, stamp + pad))
+    return windows
+
+
+def suspect_reading_windows(
+    *,
+    readings: list[OwletReading],
+    dips: list[RawOxygenDip],
+    suspect_keys: set[str] | None,
+    care_events: list[dict[str, Any]] | None = None,
+) -> list[tuple[datetime, datetime]]:
+    return (
+        suspect_stretch_windows(dips, suspect_keys)
+        + reconnect_suspect_windows(readings)
+        + handling_suspect_windows(care_events)
+    )
+
+
+def lowest_reading_reasons(
+    recorded_at: datetime | None,
+    *,
+    readings: list[OwletReading],
+    care_events: list[dict[str, Any]] | None = None,
+) -> list[str]:
+    if recorded_at is None:
+        return []
+    stamp = _as_utc(recorded_at)
+    reasons: list[str] = []
+    if any(start <= stamp <= end for start, end in reconnect_suspect_windows(readings)):
+        reasons.append(LOWEST_REASON_RECONNECT)
+    if any(start <= stamp <= end for start, end in handling_suspect_windows(care_events)):
+        reasons.append(LOWEST_REASON_HANDLING)
+    return reasons
+
+
+def averaged_coverage_seconds(readings: list[OwletReading]) -> int:
+    ordered = sorted(
+        (
+            row
+            for row in readings
+            if is_backfill_reading(row) and not is_offline_reading(row)
+        ),
+        key=lambda row: _as_utc(row.recorded_at),
+    )
+    total = 0
+    for index, reading in enumerate(ordered):
+        nxt = ordered[index + 1] if index + 1 < len(ordered) else None
+        span = BACKFILL_SAMPLE_SECONDS
+        if nxt is not None:
+            gap = int(
+                (_as_utc(nxt.recorded_at) - _as_utc(reading.recorded_at)).total_seconds()
+            )
+            if 0 < gap < span:
+                span = gap
+        total += span
+    return total
+
+
+def format_coverage_value(
+    live_percent: float,
+    averaged_seconds: int,
+) -> str:
+    if averaged_seconds <= 0:
+        return f"{live_percent:.{COVERAGE_PERCENT_DECIMALS}f}%"
+    hours = round(averaged_seconds / SECONDS_PER_HOUR, AVERAGED_HOURS_DECIMALS)
+    return (
+        f"{live_percent:.{COVERAGE_PERCENT_DECIMALS}f}% live, "
+        f"plus {hours:.{AVERAGED_HOURS_DECIMALS}f} h averaged"
+    )
 
 
 def lowest_oxygen_reading(
@@ -122,12 +222,15 @@ def format_lowest_o2_value(
     oxygen: float | None,
     recorded_at: datetime | None,
     tz: tzinfo | None,
+    reasons: list[str] | None = None,
 ) -> str:
     if oxygen is None:
         return "-"
     text = f"{oxygen:.{LOWEST_O2_DECIMALS}f}%"
     if recorded_at is not None and tz is not None:
         text += f" at {format_clock(recorded_at, tz)}"
+    if reasons:
+        text += " (" + ", ".join(reasons) + ")"
     return text
 
 
@@ -150,12 +253,22 @@ def build_day_oxygen_metrics(
     o2_warn: int,
     o2_critical: int,
     window_seconds: int,
+    care_events: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    windows = suspect_stretch_windows(dips, suspect_keys)
+    windows = suspect_reading_windows(
+        readings=readings,
+        dips=dips,
+        suspect_keys=suspect_keys,
+        care_events=care_events,
+    )
     lowest, lowest_at = lowest_oxygen_reading(readings)
     excluding_lowest, excluding_at = lowest_oxygen_reading(
         readings, exclude_windows=windows
     )
+    reasons = lowest_reading_reasons(
+        lowest_at, readings=readings, care_events=care_events
+    )
+    averaged_seconds = averaged_coverage_seconds(readings)
     recorded = reading_threshold_seconds(
         readings, o2_warn=o2_warn, o2_critical=o2_critical
     )
@@ -174,9 +287,18 @@ def build_day_oxygen_metrics(
             None if excluding_at is None else excluding_at.isoformat()
         ),
         "lowest_excluding_suspect_differs": lowest_o2_differs(lowest, excluding_lowest),
+        "lowest_oxygen_reasons": reasons,
+        "suspect_windows": [
+            (start.isoformat(), end.isoformat()) for start, end in windows
+        ],
         "monitored_seconds": monitored_seconds,
         "monitored_minutes": round(monitored_seconds / SECONDS_PER_MINUTE, 1),
+        "averaged_seconds": averaged_seconds,
         "coverage_percent": coverage_percent(monitored_seconds, window_seconds),
+        "coverage_label": format_coverage_value(
+            coverage_percent(monitored_seconds, window_seconds),
+            averaged_seconds,
+        ),
         "seconds_below_warn": int(recorded["seconds_below_warn"]),
         "seconds_below_critical": int(recorded["seconds_below_critical"]),
         "seconds_below_warn_excluding_suspect": int(excluding["seconds_below_warn"]),
@@ -185,6 +307,19 @@ def build_day_oxygen_metrics(
         ),
         "window_seconds": window_seconds,
     }
+
+
+def parse_suspect_windows(
+    windows: list[tuple[datetime, datetime]] | list[tuple[str, str]] | None,
+) -> list[tuple[datetime, datetime]]:
+    parsed: list[tuple[datetime, datetime]] = []
+    for item in windows or []:
+        start = parse_metric_time(item[0])
+        end = parse_metric_time(item[1])
+        if start is None or end is None:
+            continue
+        parsed.append((start, end))
+    return parsed
 
 
 def parse_metric_time(value: object) -> datetime | None:

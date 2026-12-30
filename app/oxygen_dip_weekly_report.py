@@ -18,6 +18,9 @@ from app.oxygen_dip_report import (
 )
 from app.oxygen_dip_weekly import (
     AVERAGED_DATA_ONLY_LABEL,
+    AVG_O2_LABEL,
+    PARTIAL_DAY_LABEL,
+    PARTLY_AVERAGED_LABEL,
     WEEKLY_HEAT_BLOCK_HOURS,
 )
 from app.oxygen_dips import timezone_label
@@ -90,12 +93,22 @@ def render_weekly_oxygen_pdf(
     )
     rows = []
     for day in report.get("days") or []:
+        day_label = str(day.get("date") or "")
+        if day.get("partial") and day.get("partial_to"):
+            day_label += f" {PARTIAL_DAY_LABEL} (to {day['partial_to']})"
+        if day.get("future"):
+            rows.append((day_label, "-", "-", "-", "-", "-", "-", "-", "-"))
+            continue
         if day.get("averaged_only"):
             average = day.get("average_oxygen")
-            average_text = "-" if average is None else f"{float(average):.1f}%"
+            average_text = (
+                "-"
+                if average is None
+                else f"{AVG_O2_LABEL} {float(average):.1f}%"
+            )
             rows.append(
                 (
-                    f"{day.get('date') or ''} {AVERAGED_DATA_ONLY_LABEL}",
+                    f"{day_label} {AVERAGED_DATA_ONLY_LABEL}",
                     "-",
                     "-",
                     "-",
@@ -107,11 +120,16 @@ def render_weekly_oxygen_pdf(
                 )
             )
             continue
+        if day.get("partly_averaged") and day.get("live_from"):
+            day_label += f" {PARTLY_AVERAGED_LABEL} (live from {day['live_from']})"
+        lowest_text = str(day.get("lowest_label") or "-")
+        if day.get("lowest_excluding_suspect_differs"):
+            lowest_text += f"; excl. {day.get('lowest_excluding_label') or '-'}"
         rows.append(
             (
-                str(day.get("date") or ""),
+                day_label,
                 f"{float(day.get('monitored_hours') or 0):.1f}",
-                f"{float(day.get('coverage_percent') or 0):.0f}%",
+                str(day.get("coverage_label") or f"{float(day.get('coverage_percent') or 0):.0f}%"),
                 (
                     f"{int(day.get('seconds_below_warn') or 0)}s "
                     f"{float(day.get('percent_below_warn') or 0):.1f}% "
@@ -121,7 +139,7 @@ def render_weekly_oxygen_pdf(
                     f"{int(day.get('seconds_below_critical') or 0)}s "
                     f"{float(day.get('percent_below_critical') or 0):.1f}%"
                 ),
-                str(day.get("lowest_label") or "-"),
+                lowest_text,
                 f"{int(day.get('single_count') or 0)}/{int(day.get('cluster_count') or 0)}",
                 f"{int(day.get('credible_count') or 0)}/{int(day.get('suspect_count') or 0)}",
                 str(int(day.get("feeds_logged") or 0)),
@@ -237,7 +255,11 @@ def _draw_trend_chart(pdf: _DipReportPDF, report: dict[str, Any]) -> None:
         new_x=XPos.LMARGIN,
         new_y=YPos.NEXT,
     )
-    live_days = [day for day in report.get("days") or [] if not day.get("averaged_only")]
+    live_days = [
+        day
+        for day in report.get("days") or []
+        if not day.get("averaged_only") and not day.get("future")
+    ]
     peak = max(
         (float(day.get("seconds_below_warn_per_hour") or 0) for day in live_days),
         default=0.0,
@@ -247,6 +269,9 @@ def _draw_trend_chart(pdf: _DipReportPDF, report: dict[str, Any]) -> None:
         pdf.set_text_color(40, 40, 40)
         label = str(day.get("date") or "")
         pdf.cell(24, WEEKLY_BAR_HEIGHT_MM + 1.2, label)
+        if day.get("future"):
+            pdf.cell(0, WEEKLY_BAR_HEIGHT_MM + 1.2, "-", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+            continue
         if day.get("averaged_only"):
             pdf.cell(0, WEEKLY_BAR_HEIGHT_MM + 1.2, AVERAGED_DATA_ONLY_LABEL, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
             continue
@@ -284,6 +309,9 @@ def _draw_heat_strip(pdf: _DipReportPDF, report: dict[str, Any]) -> None:
     for day in report.get("days") or []:
         pdf.set_text_color(40, 40, 40)
         pdf.cell(24, WEEKLY_HEAT_CELL_MM, str(day.get("date") or "")[-5:])
+        if day.get("future"):
+            pdf.cell(0, WEEKLY_HEAT_CELL_MM, "-", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+            continue
         if day.get("averaged_only"):
             pdf.cell(0, WEEKLY_HEAT_CELL_MM, AVERAGED_DATA_ONLY_LABEL, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
             continue

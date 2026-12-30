@@ -77,6 +77,12 @@ def test_lowest_o2_and_sleep_seconds_match_across_daily_and_summary():
     assert daily["lowest_oxygen"] == 80
     assert summary["lowest_oxygen"] == daily["lowest_oxygen"]
     assert daily["lowest_excluding_suspect_differs"]
+    sleep_lows = [
+        row.get("lowest_oxygen")
+        for row in daily["executive_summary"]["sleep_states"]
+        if row.get("lowest_oxygen") is not None
+    ]
+    assert min(sleep_lows) == daily["lowest_oxygen"]
     sleep_sum = sum(
         int(row.get("seconds_below_warn") or 0)
         for row in daily["executive_summary"]["sleep_states"]
@@ -180,6 +186,9 @@ def test_near_duplicate_feeds_group_as_one_session_without_repeated_amounts():
     assert "top-up" in text
     assert "bottle 20 ml" not in text
     assert "bottle 90 ml" not in text
+    summaries = report["executive_summary"]["feed_window_summaries"]
+    assert len(summaries) == 1
+    assert "top-up" in summaries[0]["label"]
 
 
 def test_weekly_range_defaults_to_monday_and_marks_averaged_days():
@@ -208,15 +217,157 @@ def test_weekly_range_defaults_to_monday_and_marks_averaged_days():
         o2_warn=90,
         o2_critical=86,
         movement_source="raw",
+        extracted_at=datetime(2026, 12, 30, 14, 0, tzinfo=TZ),
     )
     averaged = next(day for day in report["days"] if day["date"] == "2026-12-28")
     live = next(day for day in report["days"] if day["date"] == "2026-12-30")
+    future = next(day for day in report["days"] if day["date"] == "2026-12-31")
     assert averaged["averaged_only"]
     assert averaged["label"] == "averaged data only"
     assert not live["averaged_only"]
+    assert live["partial"]
+    assert future["future"]
     pdf = render_weekly_oxygen_pdf(report, tz=TZ)
     text = pdf.decode("latin-1", errors="ignore")
     assert pdf.startswith(b"%PDF-")
     assert "averaged data only" in text
+    assert "avg O2" in text
+    assert "partial" in text
+    assert "14:00" in text
     assert "Top credible events" in text
     assert "weekly O2 report" in text
+
+
+def test_isolated_low_after_reconnect_is_suspect_and_sleep_lowest_matches():
+    rows = [
+        OwletReading(
+            device_serial="SOCK1",
+            recorded_at=START + timedelta(seconds=0),
+            heart_rate=140,
+            oxygen_saturation=97,
+            movement=2,
+            sleep_state="8",
+            charging=True,
+        )
+    ]
+    rows.extend(_reading(offset, oxygen=97, sleep_state="8") for offset in range(20, 40, 5))
+    rows.append(
+        _reading(40, oxygen=80, heart_rate=150, movement=20, sleep_state="1")
+    )
+    rows.extend(_reading(offset, oxygen=97, sleep_state="8") for offset in range(45, 200, 5))
+    for offset, oxygen in enumerate([89, 86, 83, 84, 86, 88, 90]):
+        rows.append(
+            _reading(220 + offset * 5, oxygen=oxygen, heart_rate=150, sleep_state="15")
+        )
+    rows.append(_reading(260, oxygen=96, sleep_state="8"))
+    note = {
+        "kind": "Dip note",
+        "at": (START + timedelta(seconds=40)).isoformat(),
+        "note": "Picked up while the sock reconnected",
+    }
+    report = build_dip_report(
+        rows,
+        o2_warn=90,
+        o2_critical=86,
+        care_events=[note],
+        tz=TZ,
+        day_start=START,
+        day_end=DAY_END,
+    )
+    assert report["lowest_oxygen"] == 80
+    assert report["lowest_excluding_suspect_differs"]
+    assert report["lowest_oxygen_excluding_suspect"] == 83
+    assert "just after the sock reconnected" in report["lowest_oxygen_reasons"]
+    assert "while being handled" in report["lowest_oxygen_reasons"]
+    sleep_lows = [
+        row.get("lowest_oxygen")
+        for row in report["executive_summary"]["sleep_states"]
+        if row.get("lowest_oxygen") is not None
+    ]
+    assert min(sleep_lows) == 80
+    text = render_oxygen_dip_pdf(report, day_iso="2026-12-30", tz=TZ).decode(
+        "latin-1", errors="ignore"
+    )
+    assert "just after the sock reconnected" in text
+    assert "while being handled" in text
+    assert "Lowest O2 excluding suspect stretches" in text
+
+
+def test_nursing_top_up_detail_stays_in_logged_feeds():
+    rows = [_reading(offset, oxygen=97) for offset in range(0, 60, 5)]
+    feeds = [
+        {
+            "kind": "Feeding",
+            "at": (START + timedelta(hours=12)).isoformat(),
+            "ends_at": (START + timedelta(hours=12, minutes=15)).isoformat(),
+            "method": "nursing",
+            "duration_min": 15,
+            "amount_ml": 50,
+        }
+    ]
+    report = build_dip_report(
+        rows,
+        o2_warn=90,
+        care_events=feeds,
+        tz=TZ,
+        day_start=START,
+        day_end=DAY_END,
+    )
+    text = render_oxygen_dip_pdf(report, day_iso="2026-12-30", tz=TZ).decode(
+        "latin-1", errors="ignore"
+    )
+    assert "nursing + bottle top-up" in text
+    assert "50 ml" in text
+
+
+def test_coverage_mentions_imported_averaged_hours():
+    imported = [
+        _reading(offset, oxygen=95, backfill=True, sleep_state=None, heart_rate=None)
+        for offset in range(0, 3600, 60)
+    ]
+    live = [_reading(offset, oxygen=97) for offset in range(3600, 3720, 5)]
+    report = build_dip_report(
+        live + imported,
+        o2_warn=90,
+        tz=TZ,
+        day_start=START,
+        day_end=DAY_END,
+    )
+    assert "live, plus" in report["coverage_label"]
+    assert "h averaged" in report["coverage_label"]
+    text = render_oxygen_dip_pdf(report, day_iso="2026-12-30", tz=TZ).decode(
+        "latin-1", errors="ignore"
+    )
+    assert "live, plus" in text
+
+
+def test_weekly_trend_verdict_uses_complete_days_best_and_worst():
+    from app.oxygen_dip_weekly import _trend_verdict
+
+    verdict = _trend_verdict(
+        [
+            {
+                "date": "2026-12-28",
+                "partial": False,
+                "monitored_hours": 10,
+                "seconds_below_warn_per_hour": 143.8,
+            },
+            {
+                "date": "2026-12-29",
+                "partial": False,
+                "monitored_hours": 20,
+                "seconds_below_warn_per_hour": 226.3,
+            },
+            {
+                "date": "2026-12-30",
+                "partial": True,
+                "monitored_hours": 8,
+                "seconds_below_warn_per_hour": 50.6,
+            },
+        ],
+        90,
+    )
+    assert "highest on 2026-12-29" in verdict
+    assert "lowest on 2026-12-28" in verdict
+    assert "rose" in verdict
+    assert "broadly similar" not in verdict

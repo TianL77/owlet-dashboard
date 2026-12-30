@@ -603,7 +603,10 @@ def _glance_metrics(
         {
             "label": LABEL_LOWEST_O2,
             "value": format_lowest_o2_value(
-                None if lowest is None else float(lowest), lowest_at, tz
+                None if lowest is None else float(lowest),
+                lowest_at,
+                tz,
+                list(metrics_payload.get("lowest_oxygen_reasons") or []),
             ),
         },
         {
@@ -628,7 +631,10 @@ def _glance_metrics(
         },
         {
             "label": LABEL_COVERAGE,
-            "value": f"{float(metrics_payload.get('coverage_percent') or 0):.1f}%",
+            "value": str(
+                metrics_payload.get("coverage_label")
+                or f"{float(metrics_payload.get('coverage_percent') or 0):.1f}%"
+            ),
         },
         {
             "label": "Longest credible stretch",

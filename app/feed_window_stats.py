@@ -20,6 +20,7 @@ from app.feed_window import (
     FeedWindow,
     feed_window_end_for_overlap,
     format_feed_window_label,
+    group_feed_sessions,
     resolve_feed_window,
 )
 from app.models import OwletReading
@@ -163,18 +164,25 @@ def build_feed_window_summaries(
         if not is_backfill_reading(reading) and not is_offline_reading(reading)
     ]
     summaries: list[dict[str, Any]] = []
-    events_by_start = []
-    for event in care_events:
-        window = resolve_feed_window(event, now=now)
-        if window is None:
+    feeds = [
+        event
+        for event in care_events
+        if str(event.get("kind") or "") == "Feeding" and resolve_feed_window(event, now=now)
+    ]
+    for group in group_feed_sessions(feeds, now=now):
+        first = group[0]
+        last = group[-1]
+        first_window = resolve_feed_window(first, now=now)
+        last_window = resolve_feed_window(last, now=now)
+        if first_window is None or last_window is None:
             continue
-        if str(event.get("kind") or "") != "Feeding":
-            continue
-        events_by_start.append((window.start_at, event, window))
-    events_by_start.sort(key=lambda item: item[0])
-
-    for _start, event, window in events_by_start:
-        during_range = _during_range(window, now=now)
+        during_start = first_window.start_at
+        during_end_range = _during_range(last_window, now=now)
+        during_range = (
+            None
+            if during_end_range is None
+            else (during_start, during_end_range[1])
+        )
         during = (
             _window_stats_for_range(
                 samples,
@@ -188,7 +196,7 @@ def build_feed_window_summaries(
             else _finalize_window_stats(_empty_window_stats(FEED_SUMMARY_DURING_LABEL))
         )
         after_rows = []
-        anchor = window.post_feed_anchor
+        anchor = last_window.post_feed_anchor
         for minutes in FEED_POST_SUMMARY_MINUTES:
             after_rows.append(
                 _window_stats_for_range(
@@ -201,17 +209,27 @@ def build_feed_window_summaries(
                 )
             )
         status = ""
-        if window.in_progress:
+        if last_window.in_progress:
             status = FEED_IN_PROGRESS_LABEL
-        elif window.end_estimated:
+        elif last_window.end_estimated:
             status = FEED_END_ESTIMATED_LABEL
+        if len(group) == 1:
+            label = format_feed_window_label(first, tz, now=now)
+        else:
+            from app.feed_units import PDF_FEED_SESSION_TOPUP_LABEL
+
+            label = (
+                f"{format_feed_window_label(first, tz, now=now)}; "
+                f"{PDF_FEED_SESSION_TOPUP_LABEL} "
+                f"{format_feed_window_label(last, tz, now=now)}"
+            )
         summaries.append(
             {
-                "event_id": event.get("id"),
-                "label": format_feed_window_label(event, tz, now=now),
+                "event_id": first.get("id"),
+                "label": label,
                 "status": status,
-                "end_estimated": window.end_estimated,
-                "in_progress": window.in_progress,
+                "end_estimated": last_window.end_estimated,
+                "in_progress": last_window.in_progress,
                 "during": during,
                 "after": after_rows,
             }

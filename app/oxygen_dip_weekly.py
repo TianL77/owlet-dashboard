@@ -34,8 +34,15 @@ WEEKLY_HEAT_BLOCK_COUNT = 24 // WEEKLY_HEAT_BLOCK_HOURS
 WEEKLY_MAX_RANGE_DAYS = 14
 MONDAY_WEEKDAY = 0
 AVERAGED_DATA_ONLY_LABEL = "averaged data only"
+PARTLY_AVERAGED_LABEL = "partly averaged data"
+FUTURE_DAY_LABEL = "future"
+PARTIAL_DAY_LABEL = "partial"
+AVG_O2_LABEL = "avg O2"
 SECONDS_PER_HOUR = 3600
 PERCENT_SCALE = 100.0
+TREND_CHANGE_RATIO = 0.15
+TREND_RECENT_DAY_COUNT = 3
+TREND_MIN_COMPLETE_DAYS = 2
 
 
 def monday_of(day: date) -> date:
@@ -86,6 +93,14 @@ def _averaged_only(readings: list[OwletReading]) -> bool:
         if is_backfill_reading(row) and not is_offline_reading(row)
     ]
     return bool(imported) and not live
+
+
+def _first_live_clock(readings: list[OwletReading], tz: tzinfo) -> str | None:
+    live = live_day_readings(readings)
+    if not live:
+        return None
+    first = min(live, key=lambda row: _as_utc(row.recorded_at))
+    return _as_utc(first.recorded_at).astimezone(tz).strftime("%H:%M")
 
 
 def _average_oxygen(readings: list[OwletReading]) -> float | None:
@@ -155,7 +170,12 @@ def build_weekly_report(
             if (moment := parse_metric_time(event.get("at"))) is not None
             and day_start - timedelta(hours=3) <= moment < window_end + timedelta(minutes=5)
         ]
+        future = extracted_at is not None and cursor > extracted_at.astimezone(tz).date()
         averaged_only = _averaged_only(day_rows)
+        partly_averaged = bool(live_day_readings(day_rows)) and any(
+            is_backfill_reading(row) and not is_offline_reading(row) for row in day_rows
+        )
+        live_from = _first_live_clock(day_rows, tz) if partly_averaged else None
         feeds_logged = sum(
             1
             for event in day_events
@@ -163,14 +183,31 @@ def build_weekly_report(
             and (moment := parse_metric_time(event.get("at"))) is not None
             and day_start <= moment < window_end
         )
+        if future:
+            days.append(
+                {
+                    "date": cursor.isoformat(),
+                    "future": True,
+                    "averaged_only": False,
+                    "label": FUTURE_DAY_LABEL,
+                    "partial": False,
+                    "feeds_logged": 0,
+                }
+            )
+            cursor += timedelta(days=1)
+            continue
         if averaged_only:
             days.append(
                 {
                     "date": cursor.isoformat(),
+                    "future": False,
                     "averaged_only": True,
                     "label": AVERAGED_DATA_ONLY_LABEL,
                     "average_oxygen": _average_oxygen(day_rows),
                     "partial": partial,
+                    "partial_to": (
+                        extracted_at.astimezone(tz).strftime("%H:%M") if partial and extracted_at else None
+                    ),
                     "feeds_logged": feeds_logged,
                 }
             )
@@ -206,10 +243,17 @@ def build_weekly_report(
         days.append(
             {
                 "date": cursor.isoformat(),
+                "future": False,
                 "averaged_only": False,
+                "partly_averaged": partly_averaged,
+                "live_from": live_from,
                 "partial": partial,
+                "partial_to": (
+                    extracted_at.astimezone(tz).strftime("%H:%M") if partial and extracted_at else None
+                ),
                 "monitored_hours": round(monitored / SECONDS_PER_HOUR, 2),
                 "coverage_percent": float(metrics.get("coverage_percent") or 0),
+                "coverage_label": metrics.get("coverage_label"),
                 "seconds_below_warn": warn_seconds,
                 "seconds_below_critical": critical_seconds,
                 "percent_below_warn": (
@@ -237,6 +281,17 @@ def build_weekly_report(
                     if metrics.get("lowest_oxygen") is None
                     else float(metrics["lowest_oxygen"]),
                     parse_metric_time(metrics.get("lowest_oxygen_at")),
+                    tz,
+                    list(metrics.get("lowest_oxygen_reasons") or []),
+                ),
+                "lowest_excluding_suspect_differs": metrics.get(
+                    "lowest_excluding_suspect_differs"
+                ),
+                "lowest_excluding_label": format_lowest_o2_value(
+                    None
+                    if metrics.get("lowest_oxygen_excluding_suspect") is None
+                    else float(metrics["lowest_oxygen_excluding_suspect"]),
+                    parse_metric_time(metrics.get("lowest_oxygen_at_excluding_suspect")),
                     tz,
                 ),
                 "single_count": single_count,
@@ -304,8 +359,12 @@ def build_weekly_report(
 
     credible_events.sort(key=lambda item: item["rank"])
     top_events = credible_events[:WEEKLY_TOP_CREDIBLE_EVENTS]
-    live_days = [day for day in days if not day.get("averaged_only")]
-    verdict = _trend_verdict(live_days)
+    live_days = [
+        day
+        for day in days
+        if not day.get("averaged_only") and not day.get("future")
+    ]
+    verdict = _trend_verdict(live_days, o2_warn)
     findings = _weekly_findings(days, live_days, top_events, o2_warn, o2_critical)
     sleep_rows = []
     for label, row in sleep_totals.items():
@@ -355,21 +414,31 @@ def build_weekly_report(
     }
 
 
-def _trend_verdict(live_days: list[dict[str, Any]]) -> str:
-    rates = [
-        float(day.get("seconds_below_warn_per_hour") or 0)
+def _trend_verdict(live_days: list[dict[str, Any]], o2_warn: int) -> str:
+    complete = [
+        day
         for day in live_days
-        if float(day.get("monitored_hours") or 0) > 0
+        if not day.get("partial") and float(day.get("monitored_hours") or 0) > 0
     ]
-    if len(rates) < 2:
-        return "Not enough live days to judge a trend."
-    first = sum(rates[: max(1, len(rates) // 2)]) / max(1, len(rates) // 2)
-    second = sum(rates[len(rates) // 2 :]) / max(1, len(rates) - len(rates) // 2)
-    if second > first * 1.15:
-        return "Time below the warning level rose later in the week."
-    if second < first * 0.85:
-        return "Time below the warning level eased later in the week."
-    return "Time below the warning level stayed broadly similar across the week."
+    if len(complete) < TREND_MIN_COMPLETE_DAYS:
+        return "Not enough complete live days to judge a trend."
+    worst = max(complete, key=lambda day: float(day.get("seconds_below_warn_per_hour") or 0))
+    best = min(complete, key=lambda day: float(day.get("seconds_below_warn_per_hour") or 0))
+    recent = complete[-TREND_RECENT_DAY_COUNT:]
+    first_rate = float(recent[0].get("seconds_below_warn_per_hour") or 0)
+    last_rate = float(recent[-1].get("seconds_below_warn_per_hour") or 0)
+    if last_rate > first_rate * (1 + TREND_CHANGE_RATIO):
+        direction = "rose"
+    elif last_rate < first_rate * (1 - TREND_CHANGE_RATIO):
+        direction = "eased"
+    else:
+        direction = "stayed similar"
+    return (
+        f"On complete days, time below {o2_warn}% was highest on {worst['date']} "
+        f"({float(worst.get('seconds_below_warn_per_hour') or 0):.1f} s/h) and lowest on "
+        f"{best['date']} ({float(best.get('seconds_below_warn_per_hour') or 0):.1f} s/h). "
+        f"Over the last {len(recent)} complete days it {direction}."
+    )
 
 
 def _weekly_findings(
@@ -380,8 +449,9 @@ def _weekly_findings(
     o2_critical: int,
 ) -> list[str]:
     averaged = [day["date"] for day in days if day.get("averaged_only")]
+    covered = [day for day in days if not day.get("future")]
     lines = [
-        f"This weekly report covers {len(days)} day(s). "
+        f"This weekly report covers {len(covered)} day(s). "
         f"Dip and cluster counts use live second-level readings only."
     ]
     if averaged:
@@ -390,9 +460,15 @@ def _weekly_findings(
             + ", ".join(averaged)
             + "; those days show average O2 and are left out of dip stats."
         )
-    if live_days:
+    complete_days = [
+        day
+        for day in live_days
+        if not day.get("partial") and float(day.get("monitored_hours") or 0) > 0
+    ]
+    ranked_days = complete_days or live_days
+    if ranked_days:
         worst = max(
-            live_days,
+            ranked_days,
             key=lambda day: float(day.get("seconds_below_warn_per_hour") or 0),
         )
         lines.append(

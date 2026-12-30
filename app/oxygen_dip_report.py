@@ -1517,6 +1517,9 @@ def _feed_moment(value: object) -> datetime | None:
 
 def _feed_method_label(event: dict[str, Any]) -> str:
     method = str(event.get("method") or "").strip().lower()
+    amount = format_feed_event_amount(event)
+    if method == "nursing" and amount:
+        return "nursing + bottle top-up"
     if method in {"nursing", "bottle", "solids"}:
         return method
     return method or "feed"
@@ -1525,24 +1528,9 @@ def _feed_method_label(event: dict[str, Any]) -> str:
 def _feed_session_groups(
     feeds: list[dict[str, Any]],
 ) -> list[list[dict[str, Any]]]:
-    from app.feed_window import resolve_feed_window
+    from app.feed_window import group_feed_sessions
 
-    groups: list[list[dict[str, Any]]] = []
-    gap = timedelta(minutes=FEED_SESSION_GAP_MINUTES)
-    for event in feeds:
-        window = resolve_feed_window(event)
-        if not groups or window is None:
-            groups.append([event])
-            continue
-        previous = resolve_feed_window(groups[-1][-1])
-        previous_end = None
-        if previous is not None:
-            previous_end = previous.end_at or previous.start_at
-        if previous_end is not None and window.start_at - previous_end <= gap:
-            groups[-1].append(event)
-        else:
-            groups.append([event])
-    return groups
+    return group_feed_sessions(feeds)
 
 
 def _logged_feed_table_rows(
@@ -1560,7 +1548,12 @@ def _logged_feed_table_rows(
             end_label = format_feed_window_label(last, tz) or "-"
             window_label = f"{start_label}; {PDF_FEED_SESSION_TOPUP_LABEL} {end_label}"
         methods = [_feed_method_label(event) for event in group]
-        what = methods[0] if len(methods) == 1 else f"{methods[0]} + {PDF_FEED_SESSION_TOPUP_LABEL}"
+        if len(methods) == 1:
+            what = methods[0]
+        elif methods[0].startswith("nursing"):
+            what = methods[0] if "bottle top-up" in methods[0] else f"{methods[0]} + bottle top-up"
+        else:
+            what = f"{methods[0]} + {PDF_FEED_SESSION_TOPUP_LABEL}"
         amounts = [format_feed_event_amount(event) or "-" for event in group]
         thickeners = [format_thickener(event) or "-" for event in group]
         notes = [
@@ -2365,6 +2358,7 @@ def render_oxygen_dip_pdf(
         None if lowest is None else float(lowest),
         parse_metric_time(report.get("lowest_oxygen_at")),
         tz,
+        list(report.get("lowest_oxygen_reasons") or []),
     )
     if report.get("lowest_excluding_suspect_differs"):
         lowest_text += (

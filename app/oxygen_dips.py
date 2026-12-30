@@ -727,6 +727,7 @@ def build_dip_report(
         o2_warn=o2_warn,
         o2_critical=o2_critical,
         window_seconds=window_seconds,
+        care_events=care_events or [],
     )
     report = {
         "o2_warn": o2_warn,
@@ -743,6 +744,8 @@ def build_dip_report(
             "lowest_oxygen_at_excluding_suspect"
         ],
         "lowest_excluding_suspect_differs": day_metrics["lowest_excluding_suspect_differs"],
+        "lowest_oxygen_reasons": day_metrics.get("lowest_oxygen_reasons") or [],
+        "coverage_label": day_metrics.get("coverage_label"),
         "day_metrics": day_metrics,
         "contains_backfill": contains_backfill,
         "events": events,

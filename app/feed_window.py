@@ -198,6 +198,35 @@ def _clock_text(moment: datetime, tz: tzinfo | None) -> str:
     return local.strftime("%H:%M")
 
 
+def group_feed_sessions(
+    feeds: list[dict[str, Any]],
+    *,
+    now: datetime | None = None,
+) -> list[list[dict[str, Any]]]:
+    from app.feed_units import FEED_SESSION_GAP_MINUTES
+
+    ordered = sorted(
+        feeds,
+        key=lambda event: str(event.get("at") or ""),
+    )
+    groups: list[list[dict[str, Any]]] = []
+    gap = timedelta(minutes=FEED_SESSION_GAP_MINUTES)
+    for event in ordered:
+        window = resolve_feed_window(event, now=now)
+        if not groups or window is None:
+            groups.append([event])
+            continue
+        previous = resolve_feed_window(groups[-1][-1], now=now)
+        previous_end = None
+        if previous is not None:
+            previous_end = previous.end_at or previous.start_at
+        if previous_end is not None and window.start_at - previous_end <= gap:
+            groups[-1].append(event)
+        else:
+            groups.append([event])
+    return groups
+
+
 def format_feed_window_label(
     event: dict[str, Any] | None,
     tz: tzinfo | None = None,
