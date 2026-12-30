@@ -137,7 +137,7 @@ PDF_TRACE_PAD_SECONDS = 60
 PDF_DIP_CHART_HEIGHT_MM = 36
 PDF_DIP_BLOCK_HEIGHT_MM = 102
 PDF_PAGE_BOTTOM_MM = 278
-PDF_AXIS_LEFT_GUTTER_MM = 11
+PDF_AXIS_LEFT_GUTTER_MM = 12.5
 PDF_AXIS_TICK_MARK_MM = 1.3
 PDF_AXIS_LABEL_GAP_MM = 0.7
 PDF_RIGHT_HR_COLUMN_WIDTH_MM = 8.2
@@ -148,6 +148,8 @@ PDF_AXIS_RIGHT_GUTTER_MM = (
     + PDF_AXIS_LABEL_GAP_MM
     + PDF_RIGHT_HR_COLUMN_WIDTH_MM
     + PDF_RIGHT_COLUMN_GAP_MM
+    + PDF_AXIS_TICK_MARK_MM
+    + PDF_AXIS_LABEL_GAP_MM
     + PDF_RIGHT_MOVE_COLUMN_WIDTH_MM
 )
 PDF_AXIS_TITLE_ABOVE_MM = 3.6
@@ -1032,7 +1034,11 @@ def draw_dip_overlay_chart(
     o2_title = "O2 %"
     o2_title_width = pdf.get_string_width(o2_title)
     pdf.set_text_color(*PDF_O2_LABEL_COLOR)
-    pdf.text(left - PDF_AXIS_LABEL_GAP_MM - o2_title_width, top - PDF_AXIS_TITLE_ABOVE_MM, o2_title)
+    pdf.text(
+        left - PDF_AXIS_TICK_MARK_MM - PDF_AXIS_LABEL_GAP_MM - o2_title_width,
+        top - PDF_AXIS_TITLE_ABOVE_MM,
+        o2_title,
+    )
     last_o2_label_y = -100.0
     o2_label_step = _o2_axis_label_step(o2_lo, o2_hi, height)
     o2_label_gap = 2.0 if o2_label_step <= 1.0 else 2.4
@@ -1045,7 +1051,11 @@ def draw_dip_overlay_chart(
         if abs(label_y - last_o2_label_y) < o2_label_gap:
             continue
         label = f"{value:.0f}"
-        pdf.text(left - PDF_AXIS_LABEL_GAP_MM - pdf.get_string_width(label), label_y, label)
+        pdf.text(
+            left - PDF_AXIS_TICK_MARK_MM - PDF_AXIS_LABEL_GAP_MM - pdf.get_string_width(label),
+            label_y,
+            label,
+        )
         last_o2_label_y = label_y
     hr_ticks = _step_values(hr_lo, hr_hi, hr_step)
     if not hr_ticks:
@@ -1066,14 +1076,15 @@ def draw_dip_overlay_chart(
     mv_ticks = _step_values(mv_lo, mv_hi, mv_step)
     if not mv_ticks:
         mv_ticks = [mv_lo, mv_hi]
-    mv_label_x = hr_label_x + PDF_RIGHT_HR_COLUMN_WIDTH_MM + PDF_RIGHT_COLUMN_GAP_MM
+    mv_tick_x = hr_label_x + PDF_RIGHT_HR_COLUMN_WIDTH_MM + PDF_RIGHT_COLUMN_GAP_MM
+    mv_label_x = mv_tick_x + PDF_AXIS_TICK_MARK_MM + PDF_AXIS_LABEL_GAP_MM
     pdf.set_text_color(*PDF_MOVE_LABEL_COLOR)
     pdf.text(mv_label_x, top - PDF_AXIS_TITLE_ABOVE_MM, "Mv")
     last_mv_label_y = -100.0
     pdf.set_draw_color(*PDF_MOVE_LABEL_COLOR)
     for value in mv_ticks:
         tick_y = _y_of(value, mv_lo, mv_hi, top, height)
-        pdf.line(left + width, tick_y, left + width + PDF_AXIS_TICK_MARK_MM, tick_y)
+        pdf.line(mv_tick_x, tick_y, mv_tick_x + PDF_AXIS_TICK_MARK_MM, tick_y)
         label_y = tick_y + 1.1
         if abs(label_y - last_mv_label_y) < PDF_AXIS_LABEL_MIN_GAP_MM:
             continue
