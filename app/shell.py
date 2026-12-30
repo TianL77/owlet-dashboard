@@ -618,7 +618,7 @@ SHELL_JS = """<script>
       var tzNow = -new Date().getTimezoneOffset();
       var browserZone = '';
       try { browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (err) { browserZone = ''; }
-      if (!window.OWLET_SHARE_MODE && (
+      if (!window.OWLET_SHARE_MODE && !window.__OWLET_SAMPLE_DATA__ && (
         accountPrefs.tz_offset_minutes !== tzNow ||
         (browserZone && accountPrefs.browser_timezone !== browserZone) ||
         (accountPrefs.readiness_report_time && accountPrefs.tz_offset_minutes !== tzNow)

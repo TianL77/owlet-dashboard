@@ -27,6 +27,12 @@ def test_sample_uses_real_readers_but_does_not_accept_live_credentials(tmp_path:
         assert len(history) >= 1000
         assert any(row["raw"].get("sample_data") for row in history)
         assert client.get("/api/mini").json()["reading"]["reporting"]
+        home = client.get("/").text
+        assert "!window.__OWLET_SAMPLE_DATA__" in home
+        assert client.patch(
+            f"/api/accounts/{account['id']}",
+            json={"dashboard_preferences": {"browser_timezone": "UTC", "tz_offset_minutes": 0}},
+        ).status_code == 404
         assert client.post("/api/accounts", json={"email": "real", "password": "fake"}).status_code == 404
         assert client.post("/onboarding/link", data={"email": "real", "password": "fake"}).status_code == 404
         assert client.post("/desktop/connect", json={"url": "https://example.invalid"}).status_code == 404
