@@ -1431,6 +1431,11 @@ def create_app(
             window_end,
         )
         events = group_dips_into_events(dips)
+        from app.oxygen_dip_clusters import (
+            attach_cluster_fields_to_dip_dicts,
+            group_dips_into_stretches,
+        )
+
         dip_payloads = []
         for dip in dips:
             payload = dip.to_dict()
@@ -1438,6 +1443,11 @@ def create_app(
                 dip, rows, movement_source=movement_source
             )
             dip_payloads.append(payload)
+        dip_payloads = attach_cluster_fields_to_dip_dicts(
+            dip_payloads,
+            group_dips_into_stretches(dips),
+            warn=o2_warn,
+        )
         note_pad = timedelta(seconds=NOTE_MATCH_TOLERANCE_SECONDS)
         care_events = await store.get_care_events(
             hours=None,

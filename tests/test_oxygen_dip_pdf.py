@@ -316,7 +316,7 @@ async def test_summary_pdf_keeps_only_clean_dips_of_at_least_45_seconds(bundle):
     # fpdf escapes parentheses in PDF string literals.
     assert "Oxygen Dip Summary Report" in summary_text
     assert "45s" in summary_text
-    assert "Continuous duration >= 45s" in summary_text
+    assert "time below the warning level is at least 45s" in summary_text
     assert "Raw dips: 2" in summary_text
     assert "Dips >= 45s: 1" in summary_text
     empty = bundle["client"].get(

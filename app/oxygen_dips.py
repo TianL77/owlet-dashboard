@@ -620,7 +620,9 @@ def filter_dips_by_clean_duration(
 ) -> list[RawOxygenDip]:
     if min_duration_seconds <= 0:
         return list(dips)
-    return [dip for dip in dips if dip.duration_seconds >= min_duration_seconds]
+    from app.oxygen_dip_clusters import stretch_meets_min_duration
+
+    return [dip for dip in dips if stretch_meets_min_duration(dip, min_duration_seconds)]
 
 
 def live_second_level_dips(dips: list[RawOxygenDip]) -> list[RawOxygenDip]:
@@ -663,11 +665,20 @@ def build_dip_report(
                     max(0, (_as_utc(nxt.start_at) - _as_utc(anchor)).total_seconds())
                 )
     raw_dip_count = len(dips)
-    unfiltered_dips = list(dips)
+    raw_dips = list(dips)
+    from app.oxygen_dip_clusters import group_dips_into_stretches
+
+    stretches = group_dips_into_stretches(raw_dips)
+    unfiltered_stretches = list(stretches)
     if min_duration_seconds >= SUMMARY_MIN_DURATION_SECONDS:
-        dips = live_second_level_dips(dips)
-    dips = filter_dips_by_clean_duration(dips, min_duration_seconds)
-    events = group_dips_into_events(dips)
+        stretches = [stretch for stretch in stretches if not stretch.from_backfill]
+    stretches = [
+        stretch
+        for stretch in stretches
+        if filter_dips_by_clean_duration([stretch], min_duration_seconds)
+    ]
+    dips = stretches
+    events = group_dips_into_events(raw_dips)
     lowest = min((dip.lowest_oxygen for dip in dips), default=None)
     day_readings = readings
     if day_start is not None and day_end is not None:
@@ -681,20 +692,15 @@ def build_dip_report(
 
     flag_readings = day_readings if day_start is not None else readings
     suspect_assessments = assess_dips_suspect_flags(
-        unfiltered_dips,
+        raw_dips,
         readings=readings,
         care_events=care_events or [],
         movement_source=movement_source,
     )
-    listed_assessments = assess_dips_suspect_flags(
-        dips,
-        readings=readings,
-        care_events=care_events or [],
-        movement_source=movement_source,
-    )
+    listed_assessments = _stretch_assessments(dips, suspect_assessments)
     executive_summary = build_executive_summary(
         readings=flag_readings,
-        dips=unfiltered_dips,
+        dips=unfiltered_stretches,
         listed_dips=dips,
         o2_warn=o2_warn,
         o2_critical=o2_critical,
@@ -703,7 +709,9 @@ def build_dip_report(
         day_start=day_start,
         day_end=day_end,
         movement_source=movement_source,
-        suspect_keys=suspect_start_keys(suspect_assessments),
+        suspect_keys=suspect_start_keys(
+            _stretch_assessments(unfiltered_stretches, suspect_assessments)
+        ),
     )
     live_listed = live_second_level_dips(dips)
     live_lowest = min((dip.lowest_oxygen for dip in live_listed), default=None)
@@ -719,6 +727,7 @@ def build_dip_report(
         "contains_backfill": contains_backfill,
         "events": events,
         "dips": dips,
+        "raw_dips": raw_dips,
         "readings": readings,
         "day_readings": day_readings,
         "movement_artifact_threshold": MOVEMENT_ARTIFACT_THRESHOLD,
@@ -726,6 +735,7 @@ def build_dip_report(
         "care_events": care_events or [],
         "dip_notes": _matched_dip_notes(dips, care_events or []),
         "unmatched_notes": _unmatched_dip_notes(dips, care_events or []),
+        "raw_dip_notes": _matched_dip_notes(raw_dips, care_events or []),
         "suspect_assessments": suspect_assessments,
         "listed_suspect_assessments": listed_assessments,
         "suspect_flags": [item.to_dict() for item in listed_assessments],
@@ -737,6 +747,27 @@ def build_dip_report(
         day_end=day_end,
     )
     return report
+
+
+def _stretch_assessments(stretches, raw_assessments):
+    from app.oxygen_dip_flags import DipSuspectAssessment, assessment_for_dip
+
+    listed = []
+    for stretch in stretches:
+        flags = []
+        seen_rules: set[str] = set()
+        members = getattr(stretch, "member_dips", None) or [stretch]
+        for member in members:
+            item = assessment_for_dip(member, raw_assessments)
+            if item is None:
+                continue
+            for flag in item.flags:
+                if flag.rule in seen_rules:
+                    continue
+                seen_rules.add(flag.rule)
+                flags.append(flag)
+        listed.append(DipSuspectAssessment(start_at=stretch.start_at, flags=flags))
+    return listed
 
 
 def _matched_dip_notes(

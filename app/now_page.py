@@ -66,6 +66,19 @@ NOW_HEAD = """  <style>
     .chartzone polyline, .ms-chartwrap polyline { fill: none; stroke: var(--accent);
       stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round;
       vector-effect: non-scaling-stroke; }
+    .chartzone .chart-grid, .ms-chartwrap .chart-grid { stroke: var(--surface-line);
+      stroke-width: .4; opacity: .4; vector-effect: non-scaling-stroke; }
+    .ms-chartwrap .threshold-label { fill: var(--warn); font-size: 11px; font-weight: 700; }
+    .ms-chartwrap .threshold-label.critical { fill: var(--bad); }
+    .ms-chartwrap .threshold { stroke: var(--warn); }
+    .ms-chartwrap .threshold.critical { stroke: var(--bad); }
+    .ms-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px;
+      font-size: 11px; color: var(--dim); }
+    .ms-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px;
+      margin-right: 6px; vertical-align: -1px; background: var(--accent); }
+    .ms-legend .warn { color: var(--warn); }
+    .ms-legend .bad { color: var(--bad); }
+    .chartzone .chart-grid.major, .ms-chartwrap .chart-grid.major { opacity: .75; }
     .chartzone line.evline, .ms-chartwrap line.evline { stroke: var(--warn);
       stroke-width: 1; stroke-dasharray: 2 3; vector-effect: non-scaling-stroke; opacity: .85; }
     .chartzone rect.feedshade, .ms-chartwrap rect.feedshade { fill: var(--accent); opacity: .16; }
@@ -132,16 +145,22 @@ NOW_HEAD = """  <style>
       border-radius: 999px; }
     .ms-seg button.active { background: var(--surface); color: var(--accent);
       box-shadow: 0 2px 8px rgba(0, 0, 0, .12); }
-    .ms-chartwrap { position: relative; touch-action: pan-y; user-select: none;
+    .ms-chartwrap { position: relative; touch-action: pan-y; user-select: none; padding-left: 28px;
       -webkit-user-select: none; cursor: crosshair; }
     .ms-chartwrap svg { display: block; width: 100%; height: 150px; }
-    .ms-chartwrap .threshold { stroke: var(--bad); opacity: .3; stroke-width: 1;
+    .ms-chartwrap .threshold { stroke: var(--warn); opacity: .7; stroke-width: 1;
       stroke-dasharray: 3 4; vector-effect: non-scaling-stroke; }
+    .ms-chartwrap .threshold.critical { stroke: var(--bad); }
+    .chart-grid { stroke: var(--surface-line); stroke-width: .4; opacity: .45;
+      vector-effect: non-scaling-stroke; }
+    .chart-grid.major { opacity: .8; stroke-width: .6; }
+    .chart-legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px;
+      font-size: 11px; color: var(--dim); }
     .ms-xline { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--dim);
       opacity: .8; pointer-events: none; }
     .ms-axis { display: flex; justify-content: space-between; color: var(--faint);
       font-size: 10.5px; margin-top: 5px; font-variant-numeric: tabular-nums; }
-    .ms-ylab { position: absolute; right: 3px; font-size: 10px; color: var(--faint);
+    .ms-ylab { position: absolute; left: 2px; font-size: 10px; color: var(--faint);
       font-variant-numeric: tabular-nums; pointer-events: none; }
     .ms-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
       margin: 14px 0 4px; }
@@ -789,13 +808,20 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       // Anchor the O₂ domain near the 90% line so a dip to 85 reads as a real
       // plunge instead of vanishing into an auto-fit scale.
       if (key === 'o2') { min = Math.min(min, 91); max = Math.max(max, 99); }
+      if (key === 'o2' && opts.thresholds) min = Math.min(min, O2.critical - 1);
       const domainMin = min, domainMax = max;
       const padY = Math.max(0.5, (max - min) * 0.1); min -= padY; max += padY;
       const yOf = v => (h - 2) - ((v - min) / (max - min)) * (h - 6);
       let thresholds = '';
       if (key === 'o2' && opts.thresholds) {
-        thresholds = [O2.warn, O2.critical].filter(v => v > min && v < max)
-          .map(v => `<line class="threshold" x1="0" x2="${w}" y1="${yOf(v).toFixed(2)}" y2="${yOf(v).toFixed(2)}"/>`)
+        thresholds = [O2.warn, O2.critical].filter(v => v >= min && v <= max)
+          .map(v => {
+            const y = yOf(v);
+            const critical = v === O2.critical;
+            const labelY = critical ? y + 10 : y - 3;
+            return `<line class="threshold${critical ? ' critical' : ''}" x1="0" x2="${w}" y1="${y.toFixed(2)}" y2="${y.toFixed(2)}"/>`
+              + `<text class="threshold-label${critical ? ' critical' : ''}" x="8" y="${labelY.toFixed(2)}">${v}%</text>`;
+          })
           .join('');
       }
       // Hold the last reading's level through each offline stretch as a dashed
@@ -831,13 +857,31 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       const lines = segs.filter(s => s.coords.length > 1)
         .map(s => `<polyline points="${s.coords.join(' ')}" style="stroke:${s.color}"/>`)
         .join('');
+      const grid = [];
+      const yMajor = key === 'o2' ? 5 : (key === 'hr' ? 10 : 20);
+      const yMinor = key === 'o2' ? 1 : yMajor;
+      for (let value = Math.ceil(min / yMinor) * yMinor; value <= max; value += yMinor) {
+        const y = yOf(value).toFixed(2);
+        const major = Math.abs(value / yMajor - Math.round(value / yMajor)) < 0.001;
+        grid.push(`<line class="chart-grid${major ? ' major' : ''}" x1="0" x2="${w}" y1="${y}" y2="${y}"/>`);
+      }
+      const xSpan = Math.max(1, t1 - t0);
+      const xMinor = xSpan > 2 * 3600 * 1000 ? 15 * 60 * 1000 : (xSpan > 20 * 60 * 1000 ? 5 * 60 * 1000 : 30 * 1000);
+      for (let t = Math.ceil(t0 / xMinor) * xMinor; t <= t1; t += xMinor) {
+        const x = xOf(t).toFixed(2);
+        grid.push(`<line class="chart-grid" x1="${x}" x2="${x}" y1="0" y2="${h}"/>`);
+      }
       const clipPoly = `${xOf(pts[0].x).toFixed(1)},${h} `
         + pts.map(p => `${xOf(p.x).toFixed(1)},${yOf(p.y).toFixed(1)}`).join(' ')
         + ` ${xOf(pts[pts.length - 1].x).toFixed(1)},${h}`;
       const o2Overlay = wantsO2
         ? o2OverlayMarkup(t0, t1, dataStart, dataEnd, w, h, !!opts.clip, overlayId, clipPoly)
         : '';
-      return { markup: feedShades + o2Overlay + thresholds + ghosts + eventMarks + lines, min: domainMin, max: domainMax, ghostYs };
+      const yLabels = [];
+      for (let value = Math.ceil(min / yMajor) * yMajor; value <= max; value += yMajor) {
+        yLabels.push({ value, top: (yOf(value) / h) * 100 });
+      }
+      return { markup: feedShades + grid.join('') + o2Overlay + thresholds + ghosts + eventMarks + lines, min: domainMin, max: domainMax, ghostYs, yLabels };
     }
 
     // Tracker-style hypnogram: rounded bars in three lanes (awake / light / deep).
@@ -2237,11 +2281,12 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         <div class="ms-seg" id="msSeg">${segButtons}</div>
         <div class="ms-chartwrap" id="msChart">
           <svg viewBox="0 0 360 150" preserveAspectRatio="none" aria-hidden="true">${built.markup}</svg>
-          ${built.max != null ? `<span class="ms-ylab" style="top:2px">${metric.fmt(built.max)}</span><span class="ms-ylab" style="bottom:2px">${metric.fmt(built.min)}</span>` : ''}
+          ${(built.yLabels || []).map(item => `<span class="ms-ylab" style="top:calc(${item.top.toFixed(1)}% - 6px)">${metric.fmt(item.value)}${msState.key === 'o2' ? '%' : ''}</span>`).join('')}
           <div class="gaplabels">${gapLabelSpans(t0, t1, 0.08, built.ghostYs)}</div>
           <div class="ms-xline" id="msX" hidden></div>
         </div>
-        <div class="ms-axis"><span>${fmtClock(new Date(t0))}</span><span>${msState.center == null ? 'now' : fmtClock(new Date(t1))}</span></div>
+        <div class="ms-axis">${[0, 0.25, 0.5, 0.75, 1].map(frac => `<span>${fmtClock(new Date(t0 + frac * (t1 - t0)))}</span>`).join('')}</div>
+        ${msState.key === 'o2' ? `<div class="ms-legend"><span><i></i>Oxygen</span><span class="warn">${O2.warn}% warning</span><span class="bad">${O2.critical}% critical</span></div>` : ''}
         ${stats}${dips}
         <a class="ms-link" data-workbench href="${(window.owletShareHref || (href => href))('/data?focus=' + encodeURIComponent(focusIso) + '&span=' + Math.round(msState.spanMs / 60000))}">Open in the Data workbench →</a>`);
 

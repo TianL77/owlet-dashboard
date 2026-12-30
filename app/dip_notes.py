@@ -81,7 +81,7 @@ def dip_notes_only(care_events: list[dict[str, Any]] | None) -> list[dict[str, A
 
 
 def dip_window(dip: RawOxygenDip | dict[str, Any]) -> tuple[datetime, datetime]:
-    if isinstance(dip, RawOxygenDip):
+    if not isinstance(dip, dict) and hasattr(dip, "start_at"):
         return _as_utc(dip.start_at), _as_utc(dip_close_at(dip))
     start = parse_note_time(dip.get("start_at"))
     end = (
@@ -438,7 +438,7 @@ def dip_note_push_body(
     return (
         "Annotation prompt, not an alarm. "
         f"{clock_short} ({clock}) · lowest {float(lowest_oxygen):.0f}% · "
-        f"{int(duration_seconds)}s. "
+        f"Single dip, {int(duration_seconds)} s. "
         "Tap to add a note. The Owlet Base Station remains the alarm."
     )
 

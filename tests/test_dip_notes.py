@@ -85,7 +85,7 @@ def test_push_body_is_an_annotation_prompt_not_an_alarm():
     )
     assert "Annotation prompt, not an alarm" in body
     assert "lowest 84%" in body
-    assert "18s" in body
+    assert "Single dip, 18 s" in body
     assert "Base Station remains the alarm" in body
     assert DIP_NOTE_PUSH_TITLE.startswith("Add a note")
 
