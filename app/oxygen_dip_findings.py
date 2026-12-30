@@ -23,7 +23,13 @@ from app.oxygen_dip_flags import (
     suspect_start_keys,
 )
 from app.feed_window import FEED_DURING_BUCKET_LABEL
+from app.oxygen_dip_clusters import (
+    format_stretch_length_label,
+    stretch_ranking_key,
+)
 from app.oxygen_dip_labels import (
+    GLOSSARY_CLUSTER_MEANING,
+    GLOSSARY_CLUSTER_TERM,
     GLOSSARY_INACTIVE_MEANING,
     GLOSSARY_INACTIVE_TERM,
     LABEL_LOWEST_O2,
@@ -49,7 +55,7 @@ KEY_FINDINGS_TITLE = "Key findings"
 GLANCE_TITLE = "At a glance"
 CREDIBLE_EVENTS_TITLE = "Credible events"
 FINDINGS_DETAIL_TITLE = "Findings detail"
-GLOSSARY_TITLE = "Sleep-state glossary"
+GLOSSARY_TITLE = "Glossary"
 FINDINGS_MAX_CREDIBLE_EVENTS = 3
 FINDINGS_GLANCE_MAX_CREDIBLE_EVENTS = 8
 FINDINGS_FEW_FEEDS_COUNT = 3
@@ -71,7 +77,10 @@ SHORT_SUSPECT_REASONS = {
     SUSPECT_REASON_HANDLING: "handling note",
 }
 
-GLOSSARY_ENTRIES = ((GLOSSARY_INACTIVE_TERM, GLOSSARY_INACTIVE_MEANING),)
+GLOSSARY_ENTRIES = (
+    (GLOSSARY_INACTIVE_TERM, GLOSSARY_INACTIVE_MEANING),
+    (GLOSSARY_CLUSTER_TERM, GLOSSARY_CLUSTER_MEANING),
+)
 
 
 def glossary_payload() -> list[dict[str, str]]:
@@ -208,7 +217,7 @@ def _credible_listed_dips(
         for dip in live_second_level_dips(listed)
         if not dip_is_suspect(dip, keys)
     ]
-    credible.sort(key=lambda dip: (dip.lowest_oxygen, -dip.duration_seconds, _as_utc(dip.start_at)))
+    credible.sort(key=stretch_ranking_key)
     return credible
 
 
@@ -562,9 +571,13 @@ def _glance_metrics(
     lowest = report.get("lowest_oxygen")
     if lowest is None:
         lowest = as_is.get("lowest_oxygen")
-    longest_credible = excluding.get("longest_stretch_seconds")
+    longest_credible = excluding.get("longest_stretch_label") or excluding.get(
+        "longest_stretch_seconds"
+    )
     if not longest_credible:
-        longest_credible = as_is.get("longest_stretch_seconds")
+        longest_credible = as_is.get("longest_stretch_label") or as_is.get(
+            "longest_stretch_seconds"
+        )
     calmest, worst = _sleep_extremes(sleep_rows)
     metrics = [
         {
@@ -583,8 +596,12 @@ def _glance_metrics(
         },
         {
             "label": "Longest credible stretch",
-            "value": _fmt_seconds_short(
-                None if longest_credible is None else int(longest_credible)
+            "value": (
+                str(longest_credible)
+                if isinstance(longest_credible, str)
+                else _fmt_seconds_short(
+                    None if longest_credible is None else int(longest_credible)
+                )
             ),
         },
     ]
@@ -632,7 +649,8 @@ def _glance_metrics(
     if summary_report:
         lines.insert(
             0,
-            f"{listed_count} dips >= {min_duration}s of {raw_count} raw dips",
+            f"{listed_count} stretches with at least {min_duration}s below the warning level "
+            f"of {raw_count} raw dips",
         )
     return metrics, lines
 
@@ -644,9 +662,7 @@ def _credible_listed_dips_by_significance(
     credible = _credible_listed_dips(listed, assessments)
     credible.sort(
         key=lambda dip: (
-            -dip.duration_seconds,
-            dip.lowest_oxygen,
-            _as_utc(dip.start_at),
+            *stretch_ranking_key(dip),
         )
     )
     return credible
@@ -660,6 +676,7 @@ def _credible_event_rows(
     feeds: list[datetime],
     tz: tzinfo,
     care_events: list[dict[str, Any]] | None = None,
+    o2_warn: int = 90,
 ) -> tuple[list[dict[str, str]], str]:
     credible = _credible_listed_dips_by_significance(listed, assessments)
     note_by_start = {
@@ -672,7 +689,7 @@ def _credible_event_rows(
         rows.append(
             {
                 "time": format_clock(dip.start_at, tz),
-                "duration": f"{dip.duration_seconds}s",
+                "duration": format_stretch_length_label(dip, warn=o2_warn),
                 "lowest_o2": _fmt_o2(dip.lowest_oxygen),
                 "sleep_state": _dip_sleep_label(dip),
                 "note": note_by_start.get(_as_utc(dip.start_at).isoformat()) or "",
@@ -766,16 +783,20 @@ def _detail_sentences(
     else:
         sentences.append("None of the listed dips met a suspect-reading rule.")
 
-    as_is_longest = as_is.get("longest_stretch_seconds")
-    excl_longest = excluding.get("longest_stretch_seconds")
+    as_is_longest = as_is.get("longest_stretch_label") or _fmt_seconds(
+        as_is.get("longest_stretch_seconds")
+    )
+    excl_longest = excluding.get("longest_stretch_label") or _fmt_seconds(
+        excluding.get("longest_stretch_seconds")
+    )
     as_is_recovery = as_is.get("longest_recovery_seconds")
     excl_recovery = excluding.get("longest_recovery_seconds")
     if suspect_count and excluding:
         sentences.append(
             "Headline figures as recorded: longest stretch "
-            f"{_fmt_seconds(as_is_longest)}, longest recovery {_fmt_seconds(as_is_recovery)}. "
+            f"{as_is_longest}, longest recovery {_fmt_seconds(as_is_recovery)}. "
             "Excluding suspect stretches: longest stretch "
-            f"{_fmt_seconds(excl_longest)}, longest recovery {_fmt_seconds(excl_recovery)}."
+            f"{excl_longest}, longest recovery {_fmt_seconds(excl_recovery)}."
         )
 
     if not credible:
@@ -797,7 +818,7 @@ def _detail_sentences(
             note = note_by_start.get(_as_utc(dip.start_at).isoformat()) or ""
             note_bit = f" Note: {note}." if note else ""
             sentences.append(
-                f"{format_clock(dip.start_at, tz)} lasted {dip.duration_seconds} seconds, "
+                f"{format_clock(dip.start_at, tz)}: {format_stretch_length_label(dip, warn=int(report.get('o2_warn') or 90))}, "
                 f"lowest oxygen {_fmt_o2(dip.lowest_oxygen)}, sleep state {_dip_sleep_label(dip)}, "
                 f"{feed_bit}.{note_bit}"
             )
@@ -901,6 +922,7 @@ def build_key_findings(
         feeds=feeds,
         tz=tz,
         care_events=report.get("care_events") or [],
+        o2_warn=int(report.get("o2_warn") or 90),
     )
     reason_text = _reason_summary(listed_assessments, short=True)
     if suspect_count:

@@ -1512,7 +1512,10 @@ SHELL_JS = """<script>
     var min = Infinity, max = -Infinity;
     pts.forEach(function (p) { if (p.y < min) min = p.y; if (p.y > max) max = p.y; });
     var loShown = min, hiShown = max;
-    if (isO2) { min = Math.min(min, 91); max = Math.max(max, 99); }
+    if (isO2) {
+      min = Math.min(min, window.owletO2(shellPrefs()).critical - 1);
+      max = Math.max(max, 99);
+    }
     if (floorZero) { min = Math.min(min, 0); loShown = Math.min(loShown, 0); }
     var pad = Math.max(0.5, (max - min) * 0.1); min -= pad; max += pad;
     if (floorZero) min = Math.min(min, 0);
@@ -1521,8 +1524,26 @@ SHELL_JS = """<script>
     var thresholds = '';
     if (isO2) {
       [window.owletO2(shellPrefs()).warn, window.owletO2(shellPrefs()).critical].forEach(function (v) {
-        if (v > min && v < max) thresholds += '<line class="threshold" x1="0" x2="360" y1="' + yOf(v).toFixed(1) + '" y2="' + yOf(v).toFixed(1) + '"/>';
+        if (v > min && v < max) {
+          var criticalLine = v === window.owletO2(shellPrefs()).critical;
+          thresholds += '<line class="threshold' + (criticalLine ? ' critical' : '') + '" x1="0" x2="360" y1="' + yOf(v).toFixed(1) + '" y2="' + yOf(v).toFixed(1) + '"/>'
+            + '<text class="threshold-label' + (criticalLine ? ' critical' : '') + '" x="6" y="' + (criticalLine ? yOf(v) + 9 : yOf(v) - 2).toFixed(1) + '">' + v + '%</text>';
+        }
       });
+    }
+    var grid = '';
+    var yMajor = isO2 ? 5 : (floorZero ? 10 : 10);
+    var yMinor = isO2 ? 1 : yMajor;
+    for (var value = Math.ceil(min / yMinor) * yMinor; value <= max; value += yMinor) {
+      var gy = yOf(value);
+      var major = Math.abs(value / yMajor - Math.round(value / yMajor)) < 0.001;
+      grid += '<line class="chart-grid' + (major ? ' major' : '') + '" x1="0" x2="360" y1="' + gy.toFixed(1) + '" y2="' + gy.toFixed(1) + '"/>';
+    }
+    var xSpan = Math.max(1, t1 - t0);
+    var xMinor = xSpan >= 60 * 60 * 1000 ? 15 * 60 * 1000 : (xSpan >= 10 * 60 * 1000 ? 30 * 1000 : 10 * 1000);
+    for (var stamp = Math.ceil(t0 / xMinor) * xMinor; stamp <= t1; stamp += xMinor) {
+      var gx = xOf(stamp);
+      grid += '<line class="chart-grid" x1="' + gx.toFixed(1) + '" x2="' + gx.toFixed(1) + '" y1="0" y2="' + height + '"/>';
     }
     var zone = zoneOf || function () { return 'var(--accent)'; };
     var segs = [], run = { color: zone(pts[0].y), coords: [xOf(pts[0].x).toFixed(1) + ',' + yOf(pts[0].y).toFixed(1)] };
@@ -1538,9 +1559,13 @@ SHELL_JS = """<script>
     var lines = segs.filter(function (s) { return s.coords.length > 1; })
       .map(function (s) { return '<polyline points="' + s.coords.join(' ') + '" style="stroke:' + s.color + '"/>'; })
       .join('');
+    var yLabels = [];
+    for (var labelValue = Math.ceil(min / yMajor) * yMajor; labelValue <= max; labelValue += yMajor) {
+      yLabels.push({ value: labelValue, top: (yOf(labelValue) / height) * 100 });
+    }
     return {
-      svg: '<svg viewBox="0 0 360 ' + height + '" preserveAspectRatio="none" aria-hidden="true">' + thresholds + lines + '</svg>',
-      min: loShown, max: hiShown,
+      svg: '<svg viewBox="0 0 360 ' + height + '" preserveAspectRatio="none" aria-hidden="true">' + grid + thresholds + lines + '</svg>',
+      min: loShown, max: hiShown, yLabels: yLabels,
     };
   }
   function focusClock(ms) {
@@ -1649,10 +1674,12 @@ SHELL_JS = """<script>
     var yO2 = function (v) { return 86 - ((v - o2.lo) / (o2.hi - o2.lo)) * 78; };
     var warnLine = '';
     if (warn >= o2.lo && warn <= o2.hi) {
-      warnLine += '<line class="threshold" x1="0" x2="360" y1="' + yO2(warn).toFixed(1) + '" y2="' + yO2(warn).toFixed(1) + '"/>';
+      warnLine += '<line class="threshold" x1="0" x2="360" y1="' + yO2(warn).toFixed(1) + '" y2="' + yO2(warn).toFixed(1) + '"/>'
+        + '<text class="threshold-label" x="292" y="' + (yO2(warn) - 2.4).toFixed(1) + '">' + warn + '%</text>';
     }
     if (critical >= o2.lo && critical <= o2.hi) {
-      warnLine += '<line class="threshold critical" x1="0" x2="360" y1="' + yO2(critical).toFixed(1) + '" y2="' + yO2(critical).toFixed(1) + '"/>';
+      warnLine += '<line class="threshold critical" x1="0" x2="360" y1="' + yO2(critical).toFixed(1) + '" y2="' + yO2(critical).toFixed(1) + '"/>'
+        + '<text class="threshold-label critical" x="292" y="' + (yO2(critical) + 8).toFixed(1) + '">' + critical + '%</text>';
     }
     var motionLine = '';
     if (FOCUS_MOVEMENT_ARTIFACT_THRESHOLD >= mv.lo && FOCUS_MOVEMENT_ARTIFACT_THRESHOLD <= mv.hi) {
@@ -1660,15 +1687,29 @@ SHELL_JS = """<script>
       motionLine = '<line class="motion-threshold" x1="0" x2="360" y1="' + motionY.toFixed(1)
         + '" y2="' + motionY.toFixed(1) + '"/>';
     }
+    var grid = '';
+    var o2Labels = [];
+    for (var o2Tick = Math.ceil(o2.lo); o2Tick <= o2.hi; o2Tick += 1) {
+      var gy = yO2(o2Tick);
+      grid += '<line class="chart-grid' + (o2Tick % 5 === 0 ? ' major' : '') + '" x1="0" x2="360" y1="' + gy.toFixed(1) + '" y2="' + gy.toFixed(1) + '"/>';
+      if (o2Tick % 5 === 0) o2Labels.push('<span style="top:' + ((gy / 92) * 100).toFixed(1) + '%">' + o2Tick + '%</span>');
+    }
+    var spanMs = Math.max(1, bounds.end - bounds.start);
+    var xMinor = spanMs > 10 * 60 * 1000 ? 30 * 1000 : 10 * 1000;
+    for (var tickAt = Math.ceil(bounds.start / xMinor) * xMinor; tickAt <= bounds.end; tickAt += xMinor) {
+      var gx = ((tickAt - bounds.start) / spanMs) * 360;
+      grid += '<line class="chart-grid" x1="' + gx.toFixed(1) + '" x2="' + gx.toFixed(1) + '" y1="0" y2="92"/>';
+    }
     var svg = '<svg viewBox="0 0 360 92" preserveAspectRatio="none" aria-hidden="true">'
       + focusSleepBandsSvg(windowRows, bounds.start, bounds.end)
+      + grid
       + warnLine
       + motionLine
       + focusOverlayPolyline(mvpts, bounds.start, bounds.end, mv.lo, mv.hi, 'var(--series-move)')
       + focusOverlayPolyline(hrpts, bounds.start, bounds.end, hr.lo, hr.hi, 'var(--series-hr)')
       + focusOverlayPolyline(o2pts, bounds.start, bounds.end, o2.lo, o2.hi, 'var(--o2-on)')
       + '</svg>';
-    var ticks = [0, 0.5, 1].map(function (frac) {
+    var ticks = [0, 0.25, 0.5, 0.75, 1].map(function (frac) {
       return '<span>' + focusClockSeconds(new Date(bounds.start + frac * (bounds.end - bounds.start)).toISOString()) + '</span>';
     }).join('');
     var moveLo = mvvals.length ? Math.min.apply(null, mvvals) : 0;
@@ -1677,7 +1718,7 @@ SHELL_JS = """<script>
     return '<div class="focus-dip-overlay">'
       + '<div class="focus-dip-scale"><span>O₂ ' + o2.shownLo.toFixed(0) + '–' + o2.shownHi.toFixed(0) + '%</span>'
       + '<span>HR ' + hr.shownLo.toFixed(0) + '–' + hr.shownHi.toFixed(0) + '</span></div>'
-      + svg
+      + '<div class="focus-dip-plot">' + svg + '<div class="focus-dip-ylabels">' + o2Labels.join('') + '</div></div>'
       + '<div class="focus-dip-ticks">' + ticks + '</div>'
       + '<div class="focus-dip-legend">'
       + '<span class="o2">O₂ %</span><span class="hr">HR bpm</span>'
@@ -2001,7 +2042,9 @@ SHELL_JS = """<script>
         + '<header><b>' + focusClockSeconds(dip.start_at) + '</b>'
         + '<span>recovered ' + escapeHtml(recovery) + '</span>'
         + '<span class="depth">' + Number(dip.lowest_oxygen).toFixed(1) + '%</span></header>'
-        + '<p>' + dip.duration_seconds + 's under ' + warn + '% · HR ' + hr
+        + '<p>' + (dip.member_stretch_length_label || dip.stretch_length_label || (dip.duration_seconds + 's under ' + warn + '%'))
+        + (dip.is_cluster ? ' · part of ' + dip.stretch_length_label : '')
+        + ' · HR ' + hr
         + crit + recov
         + ' · time since previous dip ' + gap + ' · movement ' + escapeHtml(move)
         + ' · ' + escapeHtml(sleep) + '</p>'
@@ -2041,18 +2084,18 @@ SHELL_JS = """<script>
     var hr = focusChartSvg(hrpts, t0, t1, 84, null, false, false);
     var mv = focusChartSvg(mvpts, t0, t1, 72, null, false, true);
     var html = '';
+    function focusYLabels(chart, suffix) {
+      return (chart.yLabels || []).map(function (item) {
+        return '<span class="fc-ylab" style="top:calc(' + item.top.toFixed(1) + '% - 6px)">'
+          + Math.round(item.value) + suffix + '</span>';
+      }).join('');
+    }
     if (o2) html += '<div class="focus-chart">' + o2.svg
-      + '<span class="fc-label">Oxygen</span>'
-      + '<span class="fc-ylab" style="top:3px">' + Math.round(o2.max) + '</span>'
-      + '<span class="fc-ylab" style="bottom:3px">' + Math.round(o2.min) + '</span></div>';
+      + '<span class="fc-label">Oxygen</span>' + focusYLabels(o2, '%') + '</div>';
     if (hr) html += '<div class="focus-chart">' + hr.svg
-      + '<span class="fc-label">Heart rate</span>'
-      + '<span class="fc-ylab" style="top:3px">' + Math.round(hr.max) + '</span>'
-      + '<span class="fc-ylab" style="bottom:3px">' + Math.round(hr.min) + '</span></div>';
+      + '<span class="fc-label">Heart rate</span>' + focusYLabels(hr, '') + '</div>';
     if (mv) html += '<div class="focus-chart focus-chart-move">' + mv.svg
-      + '<span class="fc-label">Movement</span>'
-      + '<span class="fc-ylab" style="top:3px">' + Math.round(mv.max) + '</span>'
-      + '<span class="fc-ylab" style="bottom:3px">' + Math.round(mv.min) + '</span></div>';
+      + '<span class="fc-label">Movement</span>' + focusYLabels(mv, '') + '</div>';
     if (!html) html = '<div class="focus-empty">No readings in this window — the sock or collector was off.</div>';
     else {
       // Dip-type labels snap the marker onto the lowest raw reading near the

@@ -364,8 +364,9 @@ body.themed * { box-sizing: border-box; }
   font-variant-numeric: tabular-nums; }
 .focus-charts polyline { fill: none; stroke: var(--accent); stroke-width: 1.7;
   stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
-.focus-charts .threshold { stroke: var(--bad); opacity: .3; stroke-width: 1;
+.focus-charts .threshold { stroke: var(--warn); opacity: .7; stroke-width: 1;
   stroke-dasharray: 3 4; vector-effect: non-scaling-stroke; }
+.focus-charts .threshold.critical { stroke: var(--bad); }
 .focus-xline { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--dim);
   opacity: .8; pointer-events: none; }
 /* the focal moment: always dead center; the chip names the event */
@@ -420,6 +421,20 @@ body.themed * { box-sizing: border-box; }
   border-bottom: 1px solid var(--surface-line); }
 .night-note { display: block; margin-top: 4px; color: var(--dim); font-size: 12.5px; }
 .focus-dip-overlay { margin-top: 8px; }
+.focus-dip-plot { position: relative; padding-right: 28px; }
+.focus-dip-ylabels { position: absolute; right: 0; top: 0; bottom: 0; width: 26px; pointer-events: none; }
+.focus-dip-ylabels span { position: absolute; right: 2px; transform: translateY(-50%);
+  font-size: 9px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.focus-dip-overlay .chart-grid { stroke: var(--surface-line); stroke-width: .4; opacity: .4;
+  vector-effect: non-scaling-stroke; }
+.focus-dip-overlay .chart-grid.major { opacity: .75; stroke-width: .6; }
+.focus-dip-overlay .threshold-label { fill: var(--warn); font-size: 8px; }
+.focus-dip-overlay .threshold-label.critical { fill: var(--bad); }
+.focus-chart .chart-grid { stroke: var(--surface-line); stroke-width: .4; opacity: .4;
+  vector-effect: non-scaling-stroke; }
+.focus-chart .chart-grid.major { opacity: .75; }
+.focus-chart .threshold-label { fill: var(--warn); font-size: 10px; font-weight: 700; }
+.focus-chart .threshold-label.critical { fill: var(--bad); }
 .focus-dip-overlay svg { display: block; width: 100%; height: 92px;
   background: color-mix(in srgb, var(--surface-solid) 88%, var(--bg-accent-1));
   border: 1px solid var(--surface-line); border-radius: 8px; }

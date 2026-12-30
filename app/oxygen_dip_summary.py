@@ -244,7 +244,8 @@ def group_stretches_into_episodes(
                 previous.dips.append(dip)
                 previous.end_at = close_at
                 previous.longest_stretch_seconds = max(
-                    previous.longest_stretch_seconds, dip.duration_seconds
+                    previous.longest_stretch_seconds,
+                    int(dip.duration_seconds),
                 )
                 previous.lowest_oxygen = min(previous.lowest_oxygen, dip.lowest_oxygen)
                 previous.seconds_below_warn += dip.duration_seconds
@@ -473,14 +474,25 @@ def build_episode_summary(
 ) -> dict[str, Any]:
     live = _credible_live_dips(dips, suspect_keys)
     episodes = group_stretches_into_episodes(live)
-    longest_stretch = max(live, key=lambda dip: dip.duration_seconds, default=None)
+    from app.oxygen_dip_clusters import (
+        format_stretch_length_label,
+        stretch_ranking_key,
+        stretch_significance_seconds,
+    )
+
+    longest_stretch = min(live, key=stretch_ranking_key, default=None)
     longest_episode = max(episodes, key=lambda episode: episode.seconds_below_warn, default=None)
     lowest = min((dip.lowest_oxygen for dip in live), default=None)
     recoveries = [dip.recovery_seconds for dip in live if dip.recovery_seconds is not None]
     return {
         "episode_count": len(episodes),
         "stretch_count": len(live),
-        "longest_stretch_seconds": 0 if longest_stretch is None else longest_stretch.duration_seconds,
+        "longest_stretch_seconds": 0
+        if longest_stretch is None
+        else stretch_significance_seconds(longest_stretch),
+        "longest_stretch_label": ""
+        if longest_stretch is None
+        else format_stretch_length_label(longest_stretch),
         "longest_stretch_lowest_oxygen": None if longest_stretch is None else longest_stretch.lowest_oxygen,
         "longest_episode_seconds": 0 if longest_episode is None else longest_episode.seconds_below_warn,
         "lowest_oxygen": lowest,

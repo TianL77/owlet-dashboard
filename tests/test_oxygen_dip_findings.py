@@ -89,6 +89,8 @@ def test_key_findings_no_dips_still_explains_the_day():
     assert "clear sleep stage" in inactive
     assert "charging" in inactive.lower()
     assert "code 0" not in inactive
+    cluster = next(entry["meaning"] for entry in findings["glossary"] if entry["term"] == "Cluster")
+    assert "several short dips close together" in cluster
     assert findings["suspect_line"].startswith("Suspect:")
 
 

@@ -40,6 +40,13 @@ GLOSSARY_INACTIVE_MEANING = (
     "sleep stage. This is different from the sock being off or charging; "
     "those gaps are left out of the monitored time."
 )
+GLOSSARY_CLUSTER_TERM = "Cluster"
+GLOSSARY_CLUSTER_MEANING = (
+    "A cluster is several short dips close together. The span is the time "
+    "from the first dip to the last, not one continuous dip."
+)
+CLUSTER_LABEL_PREFIX = "Cluster of"
+SINGLE_DIP_LABEL_PREFIX = "Single dip"
 
 PDF_JARGON_STRINGS = (
     "Mon min",
@@ -67,11 +74,21 @@ FEED_BEFORE_LABEL = "{window}, {minutes} min earlier"
 
 NOTABLE_EPISODE_MIN_SECONDS = 30
 SUMMARY_GRAPHS_PER_PAGE = 4
-DAILY_GRAPHS_PER_PAGE = 5
-COMPACT_CHART_HEIGHT_MM = 20
+DAILY_GRAPHS_PER_PAGE = 4
+COMPACT_CHART_HEIGHT_MM = 28
 COMPACT_LABEL_MIN_GAP_MM = 18
-GRAPH_SECTION_MIN_SPACE_MM = 52
-COMPACT_GRAPH_BLOCK_MM = 42
+GRAPH_SECTION_MIN_SPACE_MM = 58
+COMPACT_GRAPH_BLOCK_MM = 64
+O2_AXIS_MAJOR_STEP_PERCENT = 5
+O2_AXIS_MINOR_STEP_PERCENT = 1
+PDF_DIP_MINOR_TICK_SECONDS = 10
+PDF_DIP_MAJOR_TICK_SECONDS = 30
+PDF_LONG_CHART_MINOR_TICK_MINUTES = 15
+PDF_LONG_CHART_MAJOR_TICK_MINUTES = 60
+DASHBOARD_O2_MAJOR_STEP_PERCENT = 5
+DASHBOARD_O2_MINOR_STEP_PERCENT = 1
+DASHBOARD_LONG_MINOR_TICK_MINUTES = 15
+DASHBOARD_LONG_MAJOR_TICK_MINUTES = 60
 PDF_APPENDIX_TITLE = "Appendix"
 PDF_RAW_DIP_APPENDIX_TITLE = "All raw dips"
 PDF_EPISODE_TABLE_TITLE = "Episodes"
@@ -80,6 +97,10 @@ PDF_GRAPH_SECTION_TITLE = "Dip graphs"
 PDF_GRAPH_LEGEND = (
     "Blue = oxygen, purple = heart rate, gold = movement. "
     "Dashed lines mark the warning and critical oxygen levels."
+)
+PDF_SUMMARY_RANKING_NOTE = (
+    "Listed and ranked by time actually below the warning level, then the "
+    "longest single dip. A cluster span is not one continuous dip."
 )
 
 

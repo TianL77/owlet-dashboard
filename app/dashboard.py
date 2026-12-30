@@ -781,11 +781,32 @@ DATA_BODY = r"""
         ctx.lineTo(chartArea.right, y);
         ctx.stroke();
         ctx.setLineDash([]);
-        ctx.fillStyle = SERIES.bad;
         ctx.font = '700 11px ui-sans-serif, system-ui, sans-serif';
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'bottom';
-        ctx.fillText(`${critical}% O₂`, chartArea.right - 4, y - 4);
+        const drawThresholdLabel = (text, labelY, color, alignRight) => {
+          const width = ctx.measureText(text).width;
+          const x = alignRight ? chartArea.right - 6 : chartArea.left + 6;
+          const boxX = alignRight ? x - width - 3 : x - 3;
+          ctx.fillStyle = 'rgba(255,255,255,0.92)';
+          ctx.fillRect(boxX, labelY - 7, width + 6, 13);
+          ctx.fillStyle = color;
+          ctx.textAlign = alignRight ? 'right' : 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(text, x, labelY);
+        };
+        drawThresholdLabel(`${critical}% O₂`, y, SERIES.bad, false);
+        const warn = window.owletO2(dashboardPreferences()).warn;
+        const warnY = scale.getPixelForValue(warn);
+        if (Number.isFinite(warnY) && warnY >= chartArea.top && warnY <= chartArea.bottom) {
+          ctx.setLineDash([6, 5]);
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = SERIES.warn;
+          ctx.beginPath();
+          ctx.moveTo(chartArea.left, warnY);
+          ctx.lineTo(chartArea.right, warnY);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          drawThresholdLabel(`${warn}% O₂`, warnY, SERIES.warn, true);
+        }
         ctx.restore();
       }
     };
@@ -1964,7 +1985,7 @@ DATA_BODY = r"""
       if (overrides.display === false) return { display: false };
       const mobile = window.matchMedia('(max-width: 640px)').matches;
       return {
-        position: overrides.position || (mobile ? 'chartArea' : 'bottom'),
+        position: overrides.position || 'bottom',
         align: overrides.align || 'start',
         labels: { boxWidth: 6, boxHeight: 6, padding: mobile ? 8 : 14, usePointStyle: true, font: { size: mobile ? 10 : 11 } },
         onClick(event, legendItem, legend) {
@@ -1984,14 +2005,62 @@ DATA_BODY = r"""
       return Array.from({ length: count }, (_, index) => range.min + ((range.max - range.min) * index) / (count - 1));
     }
 
+    function chartTickPlan(range) {
+      const span = range && range.max > range.min ? range.max - range.min : 0;
+      if (span >= 18 * 60 * 60 * 1000) {
+        return { minor: 60 * 60 * 1000, major: 3 * 60 * 60 * 1000 };
+      }
+      if (span >= 60 * 60 * 1000) {
+        return { minor: 15 * 60 * 1000, major: 60 * 60 * 1000 };
+      }
+      if (span >= 10 * 60 * 1000) {
+        return { minor: 30 * 1000, major: 2 * 60 * 1000 };
+      }
+      return { minor: 10 * 1000, major: 30 * 1000 };
+    }
+
+    function alignedTimeTicks(range, step) {
+      if (!range || range.max <= range.min || step <= 0) return [];
+      const ticks = [];
+      let stamp = Math.ceil(range.min / step) * step;
+      while (stamp <= range.max + 1) {
+        ticks.push({ value: stamp });
+        stamp += step;
+      }
+      return ticks;
+    }
+
     function xScaleOptions({ hideTicks = false } = {}) {
       const range = visibleRange();
+      const plan = chartTickPlan(range);
       return {
         type: 'linear',
         offset: false,
         min: range?.min,
         max: range?.max,
-        ticks: { display: !hideTicks, maxRotation: 0, autoSkip: true, maxTicksLimit: chartTimeTickLimit(), callback: timeTick }
+        afterBuildTicks(scale) {
+          const ticks = alignedTimeTicks({ min: scale.min, max: scale.max }, plan.minor);
+          if (ticks.length) scale.ticks = ticks;
+        },
+        ticks: {
+          display: !hideTicks,
+          maxRotation: 0,
+          autoSkip: false,
+          callback(value) {
+            const major = Math.abs(value % plan.major) < 1 || Math.abs((value % plan.major) - plan.major) < 1;
+            return major ? timeTick(value) : '';
+          }
+        },
+        grid: {
+          display: true,
+          drawTicks: true,
+          color(context) {
+            const value = context.tick?.value;
+            const major = value != null && (Math.abs(value % plan.major) < 1 || Math.abs((value % plan.major) - plan.major) < 1);
+            return major ? 'rgba(120,120,120,0.18)' : 'rgba(120,120,120,0.08)';
+          }
+        },
+        title: { display: true, text: 'Time' }
       };
     }
 
@@ -2014,13 +2083,39 @@ DATA_BODY = r"""
       const mobile = window.matchMedia('(max-width: 640px)').matches;
       const scales = { x: xScaleOptions({ hideTicks: options.hideXTicks }), ...extraScales };
       Object.entries(scales).forEach(([key, scale]) => {
-        // Quiet axes everywhere: no spine, no vertical grid, faint horizontal
-        // rules only, and no boxed axis titles (the legend carries the units).
         scale.border = { display: false, ...(scale.border || {}) };
-        scale.grid = { drawTicks: false, ...(key === 'x' ? { display: false } : {}), ...(scale.grid || {}) };
-        if (scale.title && !options.keepAxisTitles) scale.title.display = false;
+        scale.grid = {
+          display: true,
+          color: key === 'x' ? 'rgba(120,120,120,0.10)' : 'rgba(120,120,120,0.16)',
+          drawTicks: true,
+          ...(scale.grid || {})
+        };
+        if (scale.title) scale.title.display = true;
         if (key === 'x') return;
-        scale.ticks = { callback: axisTick, padding: 6, maxTicksLimit: mobile ? 5 : 6, ...(scale.ticks || {}) };
+        const oxygenAxis = key === 'spo2' || key === 'oxygen';
+        scale.ticks = {
+          callback: axisTick,
+          padding: 6,
+          maxTicksLimit: mobile ? 5 : 6,
+          ...(scale.ticks || {}),
+          ...(oxygenAxis ? {
+            stepSize: 1,
+            maxTicksLimit: 31,
+            autoSkip: false,
+            callback: (value) => (Math.abs(Number(value) % 5) < 0.001 ? axisTick(value) : '')
+          } : {})
+        };
+        if (oxygenAxis) {
+          scale.grid = {
+            display: true,
+            drawOnChartArea: true,
+            color(context) {
+              const value = Number(context.tick?.value);
+              return Math.abs(value % 5) < 0.001 ? 'rgba(120,120,120,0.16)' : 'rgba(120,120,120,0.05)';
+            },
+            ...(scale.grid || {})
+          };
+        }
       });
       if (mobile) {
         Object.entries(scales).forEach(([key, scale]) => {
@@ -2272,10 +2367,10 @@ DATA_BODY = r"""
         data: { datasets },
         options: chartOptions({
           hr: { type: 'linear', position: 'left', min: 0, title: { display: true, text: 'BPM' } },
-          spo2: { type: 'linear', position: 'right', min: 0, suggestedMax: 100, grid: { drawOnChartArea: false }, title: { display: true, text: 'SpO₂' } },
+          spo2: { type: 'linear', position: 'right', min: 70, suggestedMax: 100, title: { display: true, text: 'O2 %' } },
           temp: { type: 'linear', position: 'right', display: false, suggestedMin: 28, suggestedMax: 38, grid: { drawOnChartArea: false } },
-          move: { min: 0, display: false }
-        }, { hideXTicks: true, legend: { position: 'top', align: 'end' } })
+          move: { min: 0, display: true, position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'Move' } }
+        }, { hideXTicks: false, legend: { position: 'bottom', align: 'start' } })
       });
       attachNotificationHover(vitalsChart);
     }
@@ -2291,7 +2386,7 @@ DATA_BODY = r"""
         options: chartOptions({
           hr: { type: 'linear', position: 'left', min: 0, title: { display: true, text: 'BPM' } },
           temp: { type: 'linear', position: 'right', display: false, suggestedMin: 28, suggestedMax: 38, grid: { drawOnChartArea: false } }
-        }, { hideXTicks: true, legend: { position: 'top', align: 'end' } })
+        }, { hideXTicks: false, legend: { position: 'bottom', align: 'start' } })
       });
       spo2Panel = upsertChart(spo2Panel, 'spo2PanelChart', {
         type: 'line',
@@ -2300,8 +2395,8 @@ DATA_BODY = r"""
           notificationsDataset()
         ] },
         options: chartOptions({
-          spo2: { type: 'linear', position: 'left', min: 0, suggestedMax: 100, title: { display: true, text: 'SpO₂' } }
-        }, { hideXTicks: true, legend: { position: 'top', align: 'end' } })
+          spo2: { type: 'linear', position: 'left', min: 70, suggestedMax: 100, title: { display: true, text: 'O2 %' } }
+        }, { hideXTicks: false, legend: { position: 'bottom', align: 'start' } })
       });
       movePanel = upsertChart(movePanel, 'movePanelChart', {
         type: 'line',
@@ -2310,7 +2405,7 @@ DATA_BODY = r"""
         ] },
         options: chartOptions({
           move: { type: 'linear', position: 'left', min: 0, title: { display: true, text: 'Move' } }
-        }, { legend: { position: 'top', align: 'end' } })
+        }, { legend: { position: 'bottom', align: 'start' } })
       });
       attachNotificationHover(spo2Panel);
     }
@@ -2974,7 +3069,7 @@ DATA_BODY = r"""
           { label: 'Challenge HR', data: (detail.readings || []).map(row => toPoint(row, 'heart_rate')), yAxisID: 'hr', borderColor: SERIES.hr, pointRadius: 1, tension: .2 }
         ] },
         options: chartOptions({
-          oxygen: { type: 'linear', position: 'left', suggestedMin: 86, suggestedMax: 100, title: { display: true, text: 'O₂' } },
+          oxygen: { type: 'linear', position: 'left', suggestedMin: 86, suggestedMax: 100, title: { display: true, text: 'O2 %' } },
           hr: { type: 'linear', position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'BPM' } }
         })
       });

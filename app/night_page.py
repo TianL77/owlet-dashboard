@@ -60,6 +60,24 @@ NIGHT_HEAD = """<style>
     .night-feeds .events { margin-bottom: 8px; }
     .night-feeds .event time { flex-basis: 210px; white-space: nowrap; }
     .night-feeds .week-note { margin: 0 0 28px; }
+    .night-trace .chart-grid { stroke: color-mix(in srgb, var(--ink) 16%, var(--surface-line));
+      stroke-width: .45; opacity: .55; }
+    .night-trace .chart-grid.major { opacity: .9; stroke-width: .8; }
+    .night-trace .trace-plot { position: relative; padding-left: 34px; padding-bottom: 2px; }
+    .night-trace .threshold { stroke: var(--warn); stroke-width: .8; stroke-dasharray: 3 3; opacity: .8; }
+    .night-trace .threshold.critical { stroke: var(--bad); }
+    .night-trace .trace-threshold { position: absolute; right: 4px; transform: translateY(-110%);
+      font-size: 10px; font-weight: 700; color: var(--warn); pointer-events: none; }
+    .night-trace .trace-threshold.critical { color: var(--bad); transform: translateY(10%); }
+    .night-trace .trace-ylabels { position: absolute; left: 0; top: 0; bottom: 0; width: 26px; pointer-events: none; }
+    .night-trace .trace-ylabels span { position: absolute; left: 0; transform: translateY(-50%);
+      font-size: 9px; color: var(--faint); font-variant-numeric: tabular-nums; }
+    .night-trace-legend { display: flex; flex-wrap: wrap; gap: 12px; margin: 10px 0 22px;
+      font-size: 11px; color: var(--dim); }
+    .night-trace-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px;
+      margin-right: 6px; vertical-align: -1px; }
+    .night-trace .trace-axis { display: flex; justify-content: space-between; font-size: 10px; color: var(--faint);
+      font-variant-numeric: tabular-nums; margin-top: 6px; padding-left: 34px; }
     .tl-axis { display: flex; justify-content: space-between; font-size: 11px;
       color: var(--faint); margin-top: 8px; font-variant-numeric: tabular-nums; }
     .legend { display: flex; flex-wrap: wrap; gap: 18px; font-size: 12px; color: var(--dim);
@@ -324,12 +342,53 @@ NIGHT_SCRIPTS = """<script>
       }
       let min = Math.min(...values.map(point => point.y));
       let max = Math.max(...values.map(point => point.y));
-      if (key === 'avg_oxygen_saturation') { min = Math.min(min, 91); max = Math.max(max, 99); }
+      if (key === 'avg_oxygen_saturation') { min = Math.min(min, 90); max = Math.max(max, 100); }
+      else { min = Math.min(min, 0); }
       if (max - min < 1) max = min + 1;
       const yOf = value => (H - 4) - ((value - min) / (max - min)) * (H - 10);
       const coords = values.map(point => `${xOf(point.t).toFixed(1)},${yOf(point.y).toFixed(1)}`).join(' ');
+      const yMajor = key === 'avg_oxygen_saturation' ? 5 : 10;
+      const yMinor = key === 'avg_oxygen_saturation' ? 1 : yMajor;
+      let grid = '';
+      const yLabels = [];
+      for (let value = Math.ceil(min / yMinor) * yMinor; value <= max; value += yMinor) {
+        const y = yOf(value);
+        const major = Math.abs(value / yMajor - Math.round(value / yMajor)) < 0.001;
+        grid += `<line class="chart-grid${major ? ' major' : ''}" x1="0" x2="${W}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}"/>`;
+        if (major) yLabels.push(`<span style="top:${(y / H * 100).toFixed(1)}%">${Math.round(value)}${key === 'avg_oxygen_saturation' ? '%' : ''}</span>`);
+      }
+      if (!yLabels.length) {
+        yLabels.push(`<span style="top:8%">${Math.round(max)}${key === 'avg_oxygen_saturation' ? '%' : ''}</span>`);
+        yLabels.push(`<span style="top:92%">${Math.round(min)}${key === 'avg_oxygen_saturation' ? '%' : ''}</span>`);
+      }
+      const xMinor = spanMs >= 60 * 60 * 1000 ? 15 * 60 * 1000 : 5 * 60 * 1000;
+      const xMajor = spanMs >= 6 * 60 * 60 * 1000 ? 3 * 60 * 60 * 1000 : 60 * 60 * 1000;
+      for (let t = Math.ceil(win.start.getTime() / xMinor) * xMinor; t <= win.end.getTime(); t += xMinor) {
+        const x = xOf(t).toFixed(1);
+        const major = Math.abs(t % xMajor) < 1 || Math.abs((t % xMajor) - xMajor) < 1;
+        grid += `<line class="chart-grid${major ? ' major' : ''}" x1="${x}" x2="${x}" y1="0" y2="${H}"/>`;
+      }
+      let thresholds = '';
+      const thresholdLabels = [];
+      if (key === 'avg_oxygen_saturation') {
+        [O2.warn, O2.critical].forEach(value => {
+          if (value < min || value > max) return;
+          const y = yOf(value);
+          const critical = value === O2.critical;
+          thresholds += `<line class="threshold${critical ? ' critical' : ''}" x1="0" x2="${W}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}"/>`;
+          thresholdLabels.push(`<span class="trace-threshold${critical ? ' critical' : ''}" style="top:${(y / H * 100).toFixed(1)}%">${value}%</span>`);
+        });
+      }
+      const xLabels = [`<span>${fmtClock(win.start)}</span>`];
+      for (let t = win.start.getTime() + xMajor; t < win.end.getTime(); t += xMajor) {
+        if (win.end.getTime() - t < 45 * 60 * 1000) continue;
+        xLabels.push(`<span>${fmtClock(new Date(t))}</span>`);
+      }
+      xLabels.push(`<span>${fmtClock(win.end)}</span>`);
       return `<div class="night-trace ${className}"><p class="trace-label">${label}</p>
-        <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${shades}<polyline points="${coords}"/></svg></div>`;
+        <div class="trace-plot"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${shades}${grid}${thresholds}<polyline points="${coords}"/></svg>
+        <div class="trace-ylabels">${yLabels.join('')}</div>${thresholdLabels.join('')}</div>
+        <div class="trace-axis">${xLabels.join('')}</div></div>`;
     }
 
     function renderTimeline(window, buckets) {
@@ -539,6 +598,7 @@ NIGHT_SCRIPTS = """<script>
         + renderTimeline(win, buckets)
         + renderNightTrace(win, buckets, 'avg_oxygen_saturation', 'Oxygen overnight', 'oxygen')
         + renderNightTrace(win, buckets, 'avg_movement', 'Movement overnight', 'movement')
+        + '<div class="night-trace-legend"><span><i style="background:var(--accent)"></i>Oxygen overnight</span><span><i style="background:var(--warn)"></i>Movement overnight</span><span>Clock times are local</span></div>'
         + renderEvents(dips) + renderFeeds(win) + renderWeek();
     }
 

@@ -677,7 +677,7 @@ async def test_dashboard_endpoint_serves_html(tmp_path):
     assert "reason: key === 'skin_temperature' ? 'missing' : 'offline-zero'" in response.text
     assert "offset: false" in response.text
     assert "hr: { type: 'linear', position: 'left', min: 0" in response.text
-    assert "spo2: { type: 'linear', position: 'right', min: 0" in response.text
+    assert "spo2: { type: 'linear', position: 'right', min: 70" in response.text
     assert "'skinTemperature', 'Skin temp °C', 'skin_temperature'" in response.text
     assert "metric-grid" not in response.text
     assert "renderMetricCards" not in response.text

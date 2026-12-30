@@ -146,7 +146,11 @@ def test_credible_events_rank_longest_then_lowest_oxygen():
     rows = [by_offset[offset] for offset in sorted(by_offset)]
     report = build_dip_report(rows, o2_warn=90, o2_critical=86, care_events=[], tz=TZ)
     events = report["key_findings"]["credible_events"]
-    assert [event["duration"] for event in events[:3]] == ["50s", "50s", "20s"]
+    assert [event["duration"] for event in events[:3]] == [
+        "Single dip, 50 s",
+        "Single dip, 50 s",
+        "Single dip, 20 s",
+    ]
     assert events[0]["lowest_o2"] == "84%"
     assert events[1]["lowest_o2"] == "87%"
 
@@ -203,6 +207,8 @@ def test_pdf_page_one_and_tables_use_plain_language_and_inline_notes():
         assert "Settled after a startle" in text
         assert "Care note" in text
         assert "Inactive" in text
+        assert "Cluster" in text
+        assert "Single dip," in text
         assert "clear sleep stage" in text
         assert "Dip graphs" in text
         assert "Interval values" not in text
