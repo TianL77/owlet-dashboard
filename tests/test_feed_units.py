@@ -23,6 +23,18 @@ from app.feed_units import (
 from app.main import create_app
 from app.oxygen_dip_report import render_oxygen_dip_pdf
 from app.oxygen_dips import SUMMARY_MIN_DURATION_SECONDS, build_dip_report
+
+
+def _pdf_plain_text(pdf: bytes) -> str:
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as temp:
+        path = Path(temp) / "report.pdf"
+        path.write_bytes(pdf)
+        extracted = subprocess.check_output(["pdftotext", "-layout", str(path), "-"], text=True)
+    return " ".join(extracted.split())
 from app.store import ReadingStore
 from tests.conftest import client_for, make_user
 from tests.conftest import test_settings as make_settings
@@ -139,6 +151,10 @@ async def test_combined_feed_saves_top_up_ml_and_thickener(tmp_path):
     assert event["thickener_name"] == "Nutilis"
     assert "Amount (ml)" in html
     assert "Bottle top-up (ml)" in html
+    assert 'id="feedStart"' in html
+    assert 'id="feedEnd"' in html
+    assert "feedStartNow" in html
+    assert "Enter duration instead of an end time" in html
     assert "owletFeedOz" not in html or "owletFeedMl" in html
     assert " ml" in html
     assert "Feed tracking" in settings_html
@@ -209,9 +225,8 @@ async def test_daily_and_summary_pdfs_list_feed_volumes_in_ml(tmp_path):
         day_start=start.replace(hour=0),
         day_end=start.replace(hour=0) + timedelta(days=1),
     )
-    daily = render_oxygen_dip_pdf(report, day_iso="2026-07-02", tz=UTC).decode(
-        "latin-1", errors="ignore"
-    )
+    daily_pdf = render_oxygen_dip_pdf(report, day_iso="2026-07-02", tz=UTC)
+    daily = daily_pdf.decode("latin-1", errors="ignore")
     summary_report = build_dip_report(
         [],
         o2_warn=90,
@@ -221,13 +236,16 @@ async def test_daily_and_summary_pdfs_list_feed_volumes_in_ml(tmp_path):
         day_end=start.replace(hour=0) + timedelta(days=1),
         min_duration_seconds=SUMMARY_MIN_DURATION_SECONDS,
     )
-    summary = render_oxygen_dip_pdf(summary_report, day_iso="2026-07-02", tz=UTC).decode(
-        "latin-1", errors="ignore"
-    )
-    for text in (daily, summary):
+    summary_pdf = render_oxygen_dip_pdf(summary_report, day_iso="2026-07-02", tz=UTC)
+    summary = summary_pdf.decode("latin-1", errors="ignore")
+    for pdf, text in ((daily_pdf, daily), (summary_pdf, summary)):
+        extracted = _pdf_plain_text(pdf)
         assert "Logged feeds" in text
         assert "Amount \\(ml\\)" in text or "Amount (ml)" in text
         assert "50 ml" in text
+        assert "Feed 06:00-06:12 (12 min)" in extracted
+        assert "Around each feed" in extracted
+        assert "During feed" in extracted
         assert "Nutilis" in text
         assert " oz" not in text
         # Existing dip-table headers stay in place.

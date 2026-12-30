@@ -56,6 +56,11 @@ from app.feed_units import (
     parse_thickener_ml,
     parse_thickener_name,
 )
+from app.feed_window import (
+    normalize_feed_write,
+    parse_feed_duration_min,
+    parse_feed_time,
+)
 from app.mini_page import mini_page
 from app.night_page import render_night_page
 from app.now_page import render_now_page
@@ -211,6 +216,52 @@ def _csv_lines(rows: list[list[object]]) -> str:
     buffer = io.StringIO()
     csv.writer(buffer, lineterminator="\n").writerows(rows)
     return buffer.getvalue()
+
+
+def _payload_feed_start(payload: dict[str, object], fallback: datetime | str | None) -> datetime:
+    raw = payload.get("at")
+    if isinstance(raw, str) and raw.strip():
+        moment = parse_feed_time(raw)
+        if moment is None:
+            raise ValueError("Invalid timestamp")
+        return moment
+    if fallback is None:
+        return datetime.now(timezone.utc)
+    moment = parse_feed_time(fallback)
+    if moment is None:
+        raise ValueError("Invalid timestamp")
+    return moment
+
+
+def _payload_feed_end(payload: dict[str, object]) -> tuple[bool, datetime | None]:
+    if "ends_at" not in payload:
+        return False, None
+    raw = payload.get("ends_at")
+    if raw in (None, ""):
+        return True, None
+    if not isinstance(raw, str):
+        raise ValueError("Invalid timestamp")
+    moment = parse_feed_time(raw)
+    if moment is None:
+        raise ValueError("Invalid timestamp")
+    return True, moment
+
+
+def _normalized_feed_times(
+    *,
+    start_at: datetime,
+    ends_at: datetime | None,
+    duration_min: object,
+) -> tuple[datetime | None, float | None]:
+    parsed_duration = parse_feed_duration_min(duration_min)
+    if parsed_duration is None and isinstance(duration_min, (int, float)) and not isinstance(duration_min, bool):
+        # Keep the historical create path: junk durations are dropped, not stored.
+        parsed_duration = None
+    return normalize_feed_write(
+        start_at=start_at,
+        ends_at=ends_at,
+        duration_min=parsed_duration,
+    )
 
 
 def _care_event_note_from_payload(kind: str, value: object) -> str:
@@ -1726,6 +1777,22 @@ def create_app(
             if isinstance(duration_min, (int, float)) and 0 < float(duration_min) <= 180
             else None
         )
+        ends_at = None
+        if kind == CARE_EVENT_FEED_KIND:
+            try:
+                start_at = _payload_feed_start(
+                    payload,
+                    at if isinstance(at, str) and at else datetime.now(timezone.utc),
+                )
+                _ends_provided, ends_at = _payload_feed_end(payload)
+                ends_at, duration_min = _normalized_feed_times(
+                    start_at=start_at,
+                    ends_at=ends_at,
+                    duration_min=payload.get("duration_min"),
+                )
+                at = start_at.isoformat()
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         account_id = payload.get("account_id")
         requested = (
             int(account_id)
@@ -1759,6 +1826,7 @@ def create_app(
                 dip_end_at=dip_end_at if isinstance(dip_end_at, str) else None,
                 thickener_ml=thickener_ml,
                 thickener_name=thickener_name,
+                ends_at=ends_at,
             )
         except (ValueError, OverflowError) as exc:   # Overflow: a moment UTC cannot hold
             raise HTTPException(status_code=400, detail="Invalid timestamp") from exc
@@ -1808,15 +1876,68 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if existing.get("kind") == CARE_EVENT_DIP_NOTE_KIND and next_note is not None and not next_note.strip():
             raise HTTPException(status_code=400, detail="note is required")
+        feed_update: dict[str, object] = {}
+        if existing.get("kind") == CARE_EVENT_FEED_KIND:
+            try:
+                start_at = _payload_feed_start(payload, existing.get("at"))
+                ends_provided, ends_at = _payload_feed_end(payload)
+                duration_provided = "duration_min" in payload
+                next_end = ends_at if ends_provided else parse_feed_time(existing.get("ends_at"))
+                next_duration = (
+                    payload.get("duration_min")
+                    if duration_provided
+                    else existing.get("duration_min")
+                )
+                if ends_provided and ends_at is None and not duration_provided:
+                    next_duration = None
+                stored_end, stored_duration = _normalized_feed_times(
+                    start_at=start_at,
+                    ends_at=next_end,
+                    duration_min=next_duration,
+                )
+                feed_update = {
+                    "at": start_at.isoformat(),
+                    "ends_at": stored_end,
+                    "clear_ends_at": stored_end is None,
+                    "duration_min": stored_duration,
+                    "clear_duration": stored_duration is None,
+                }
+                if "method" in payload:
+                    method = str(payload.get("method") or "").strip()
+                    feed_update["method"] = method if method in ("", "bottle", "nursing", "solids") else ""
+                if "amount_ml" in payload or "amount_oz" in payload:
+                    amount_ml = parse_feed_amount_ml(payload)
+                    feed_update["amount_ml"] = amount_ml
+                    feed_update["clear_amount"] = amount_ml is None
+                if "thickener_ml" in payload or "thickener_name" in payload:
+                    thickener_ml = parse_thickener_ml(payload.get("thickener_ml"))
+                    thickener_name = parse_thickener_name(payload.get("thickener_name"))
+                    if thickener_ml is None and not thickener_name:
+                        feed_update["clear_thickener"] = True
+                    else:
+                        feed_update["thickener_ml"] = thickener_ml
+                        feed_update["thickener_name"] = thickener_name
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         try:
             event = await store.update_care_event(
                 event_id,
                 account_ids=ids,
-                at=at if isinstance(at, str) and at else None,
+                at=feed_update.get("at") if feed_update else (at if isinstance(at, str) and at else None),
                 note=next_note,
                 dip_start_at=dip_start_at if isinstance(dip_start_at, str) else None,
                 dip_end_at=dip_end_at if isinstance(dip_end_at, str) else None,
                 clear_dip_window=clear_dip_window,
+                ends_at=feed_update.get("ends_at") if feed_update else None,
+                clear_ends_at=bool(feed_update.get("clear_ends_at")),
+                duration_min=feed_update.get("duration_min") if feed_update else None,  # type: ignore[arg-type]
+                clear_duration=bool(feed_update.get("clear_duration")),
+                method=feed_update.get("method") if "method" in feed_update else None,  # type: ignore[arg-type]
+                amount_ml=feed_update.get("amount_ml") if "amount_ml" in feed_update else None,  # type: ignore[arg-type]
+                clear_amount=bool(feed_update.get("clear_amount")),
+                thickener_ml=feed_update.get("thickener_ml") if "thickener_ml" in feed_update else None,  # type: ignore[arg-type]
+                thickener_name=feed_update.get("thickener_name") if "thickener_name" in feed_update else None,  # type: ignore[arg-type]
+                clear_thickener=bool(feed_update.get("clear_thickener")),
             )
         except (ValueError, OverflowError) as exc:
             raise HTTPException(status_code=400, detail="Invalid timestamp") from exc

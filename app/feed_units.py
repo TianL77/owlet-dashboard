@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from app.feed_window import feed_window_js_payload
+
 # US fluid ounce, matching the conversion the dashboard used when it displayed oz.
 ML_PER_US_FL_OZ = 29.5735
 FEED_VOLUME_UNIT_ML = "ml"
@@ -248,6 +250,7 @@ def feed_units_js_payload() -> dict[str, Any]:
         "storageOzKey": "owletFeedOz",
         "nearDipMinutes": FEED_NEAR_DIP_MINUTES,
         "feedKind": "Feeding",
+        **feed_window_js_payload(),
     }
 
 
@@ -298,11 +301,79 @@ def feed_units_boot_script() -> str:
     if (stepped < units.topUpMinMl || stepped > units.maxMl) return null;
     return stepped;
   }};
+  function parseFeedTime(value) {{
+    if (!value) return null;
+    var stamp = Date.parse(value);
+    return isFinite(stamp) ? stamp : null;
+  }}
+  function pad2(value) {{
+    return String(value).padStart(2, '0');
+  }}
+  function clockText(ms) {{
+    var date = new Date(ms);
+    return pad2(date.getHours()) + ':' + pad2(date.getMinutes());
+  }}
+  window.owletFeedWindow = function (feed) {{
+    if (!feed) return null;
+    var start = parseFeedTime(feed.at);
+    if (start == null) return null;
+    var storedEnd = parseFeedTime(feed.ends_at);
+    var duration = asNumber(feed.duration_min);
+    var maxMin = units.durationMaxMinutes || 180;
+    var minMin = units.durationMinMinutes || 0.1;
+    if (duration != null && (duration < minMin || duration > maxMin)) duration = null;
+    var now = Date.now();
+    if (storedEnd != null && storedEnd > start) {{
+      var storedMinutes = duration != null ? duration : Math.round(((storedEnd - start) / 60000) * 10) / 10;
+      return {{
+        start: start, end: storedEnd, durationMin: storedMinutes,
+        inProgress: false, endEstimated: false, postFeedAnchor: storedEnd
+      }};
+    }}
+    if (duration != null) {{
+      var derivedEnd = start + duration * 60000;
+      return {{
+        start: start, end: derivedEnd, durationMin: duration,
+        inProgress: false, endEstimated: false, postFeedAnchor: derivedEnd
+      }};
+    }}
+    var ageMin = (now - start) / 60000;
+    var inProgressMax = units.inProgressMaxMinutes || maxMin;
+    if (ageMin >= 0 && ageMin <= inProgressMax) {{
+      return {{
+        start: start, end: null, durationMin: ageMin > 0 ? Math.round(ageMin * 10) / 10 : null,
+        inProgress: true, endEstimated: true, postFeedAnchor: start
+      }};
+    }}
+    return {{
+      start: start, end: null, durationMin: null,
+      inProgress: false, endEstimated: true, postFeedAnchor: start
+    }};
+  }};
+  window.owletFormatFeedWindow = function (feed) {{
+    if (feed && feed.feed_window_label) return String(feed.feed_window_label);
+    var windowInfo = window.owletFeedWindow(feed);
+    if (!windowInfo) return '';
+    var prefix = units.windowLabelPrefix || 'Feed';
+    var startText = clockText(windowInfo.start);
+    if (windowInfo.inProgress) return prefix + ' ' + startText + ' (' + (units.inProgressLabel || 'in progress') + ')';
+    if (windowInfo.end == null || windowInfo.endEstimated) {{
+      return prefix + ' ' + startText + ' (' + (units.endEstimatedLabel || 'end estimated') + ')';
+    }}
+    var minutes = windowInfo.durationMin != null ? Math.round(windowInfo.durationMin) : null;
+    return prefix + ' ' + startText + '-' + clockText(windowInfo.end) + (minutes != null ? ' (' + minutes + ' min)' : '');
+  }};
+  window.owletFeedDurationMin = function (feed) {{
+    var windowInfo = window.owletFeedWindow(feed);
+    if (!windowInfo || windowInfo.inProgress) return feed && feed.duration_min != null ? Number(feed.duration_min) : null;
+    return windowInfo.durationMin;
+  }};
   window.owletFormatFeedEvent = function (feed) {{
     if (!feed) return '';
     var method = String(feed.method || '');
     var amount = window.owletFormatFeedMl(feed);
-    var minutes = feed.duration_min != null ? Math.round(Number(feed.duration_min)) : null;
+    var minutes = window.owletFeedDurationMin(feed);
+    minutes = minutes != null ? Math.round(Number(minutes)) : null;
     var thickenerMl = asNumber(feed.thickener_ml);
     var thickenerName = String(feed.thickener_name || '').trim();
     var parts = [];

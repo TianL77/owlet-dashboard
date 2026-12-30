@@ -329,8 +329,8 @@ def format_feed_before_label(
     care_events: list[dict[str, Any]] | None,
     tz,
 ) -> str:
-    from app.oxygen_dip_labels import FEED_BEFORE_LABEL, FEED_BEFORE_NONE
-    from app.oxygen_dips import format_clock
+    from app.feed_window import format_feed_window_label
+    from app.oxygen_dip_labels import FEED_BEFORE_NONE
 
     feed = last_feed_before(moment, care_events)
     if feed is None:
@@ -338,17 +338,9 @@ def format_feed_before_label(
     feed_at = parse_note_time(feed.get("at"))
     if feed_at is None:
         return FEED_BEFORE_NONE
-    start_clock = format_clock(feed_at, tz)
-    duration_min = feed.get("duration_min")
-    window = start_clock
-    if duration_min is not None:
-        try:
-            feed_end = feed_at + timedelta(minutes=float(duration_min))
-            window = f"{start_clock}-{format_clock(feed_end, tz)}"
-        except (TypeError, ValueError):
-            window = start_clock
+    window = format_feed_window_label(feed, tz) or FEED_BEFORE_NONE
     minutes = int((_as_utc(moment) - feed_at).total_seconds() // 60)
-    return FEED_BEFORE_LABEL.format(window=window, minutes=minutes)
+    return f"{window}, {minutes} min earlier"
 
 
 def format_related_note(note: dict[str, Any], tz) -> str:
