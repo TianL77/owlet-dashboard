@@ -51,10 +51,21 @@ from app.oxygen_dip_findings import (
 from app.oxygen_dip_flags import assessment_for_dip
 from app.oxygen_dip_labels import (
     COMPACT_CHART_HEIGHT_MM,
-    COMPACT_GRAPH_BLOCK_MM,
+    COMPACT_GRAPH_AFTER_PLOT_GAP_MM,
+    COMPACT_GRAPH_BLOCK_GAP_MM,
+    COMPACT_GRAPH_BLOCK_PAD_MM,
+    COMPACT_GRAPH_CAPTION_FONT_SIZE,
+    COMPACT_GRAPH_CAPTION_LINE_MM,
+    COMPACT_GRAPH_EMPTY_OVERLAY_LINE_MM,
+    COMPACT_GRAPH_HEADER_FONT_SIZE,
+    COMPACT_GRAPH_HEADER_LINE_MM,
+    COMPACT_GRAPH_NOTE_LINE_MM,
+    COMPACT_GRAPH_STATS_LINE_MM,
     COMPACT_LABEL_MIN_GAP_MM,
     DAILY_GRAPHS_PER_PAGE,
-    GRAPH_SECTION_MIN_SPACE_MM,
+    GRAPH_SECTION_LEADING_GAP_MM,
+    GRAPH_SECTION_TITLE_FONT_SIZE,
+    GRAPH_SECTION_TITLE_LINE_MM,
     LABEL_DURATION,
     LABEL_FEED,
     LABEL_HEART_RATE_AT_LOWEST,
@@ -82,13 +93,24 @@ from app.oxygen_dip_labels import (
     PDF_HR_AXIS_STEP_BPM,
     PDF_HR_AXIS_WIDE_STEP_BPM,
     PDF_HR_AXIS_WIDER_STEP_BPM,
+    PDF_LEGEND_AFTER_ROW_MM,
+    PDF_LEGEND_FONT_SIZE,
+    PDF_LEGEND_ROW_MM,
     PDF_LEGEND_TEXT_COLOR,
+    PDF_LEGEND_TOP_GAP_MM,
     PDF_LONG_DIP_TABLE_TITLE,
     PDF_MOVE_AXIS_PAD,
     PDF_MOVE_AXIS_STEPS,
     PDF_O2_LABEL_CROWDED_STEP_PERCENT,
     PDF_O2_LABEL_MIN_GAP_MM,
     PDF_O2_LABEL_STEP_PERCENT,
+    PDF_SLEEP_LEGEND_AFTER_MM,
+    PDF_SLEEP_LEGEND_FONT_SIZE,
+    PDF_SLEEP_LEGEND_LABEL_WIDTH_MM,
+    PDF_SLEEP_LEGEND_ROW_MM,
+    PDF_SLEEP_LEGEND_SWATCH_GAP_MM,
+    PDF_SLEEP_LEGEND_SWATCH_MM,
+    PDF_SLEEP_LEGEND_TEXT_GAP_MM,
     PDF_SUMMARY_RANKING_NOTE,
     PDF_SUMMARY_STRETCH_COUNT_LABEL,
     SUMMARY_GRAPHS_PER_PAGE,
@@ -127,6 +149,7 @@ from app.quality import is_offline_reading
 
 PDF_PAGE_FORMAT = "A4"
 PDF_MARGIN_MM = 12
+PDF_AUTO_PAGE_BREAK_MARGIN_MM = 16
 PDF_TRACE_HEIGHT_MM = 22
 PDF_TRACE_WIDTH_MM = 186
 PDF_TRACE_PAD_SECONDS = 60
@@ -779,18 +802,15 @@ def _draw_legend_line(
     pdf.set_line_width(0.2)
 
 
-def _draw_overlay_legend(
-    pdf: _DipReportPDF,
+def _overlay_legend_items(
     *,
     o2_warn: int,
     o2_critical: int,
     movement_source: str,
     move_lo: float,
     move_hi: float,
-) -> None:
-    pdf.set_font("Helvetica", size=6.5)
-    pdf.set_text_color(*PDF_LEGEND_TEXT_COLOR)
-    items = (
+) -> tuple[tuple[tuple[int, int, int], bool, str], ...]:
+    return (
         (PDF_O2_COLOR, False, "O2 %"),
         (PDF_HR_COLOR, False, "Heart rate"),
         (
@@ -802,29 +822,102 @@ def _draw_overlay_legend(
         (PDF_CRITICAL_COLOR, True, f"{o2_critical}% critical"),
         (PDF_MOVE_COLOR, True, f"movement {MOVEMENT_ARTIFACT_THRESHOLD}"),
     )
-    row_y = pdf.get_y() + 2.2
+
+
+def _overlay_legend_row_count(
+    pdf: _DipReportPDF,
+    items: tuple[tuple[tuple[int, int, int], bool, str], ...],
+) -> int:
+    pdf.set_font("Helvetica", size=PDF_LEGEND_FONT_SIZE)
+    rows = 1
+    x = pdf.l_margin
+    right = pdf.w - pdf.r_margin
+    for _color, _dashed, label in items:
+        label_width = pdf.get_string_width(label)
+        item_width = PDF_LEGEND_SWATCH_WIDTH_MM + PDF_LEGEND_SWATCH_GAP_MM + label_width
+        if x > pdf.l_margin and x + item_width > right:
+            rows += 1
+            x = pdf.l_margin
+        x += item_width + PDF_LEGEND_ITEM_GAP_MM
+    return rows
+
+
+def _overlay_legend_height(
+    pdf: _DipReportPDF,
+    *,
+    o2_warn: int,
+    o2_critical: int,
+    movement_source: str,
+    move_lo: float,
+    move_hi: float,
+) -> float:
+    items = _overlay_legend_items(
+        o2_warn=o2_warn,
+        o2_critical=o2_critical,
+        movement_source=movement_source,
+        move_lo=move_lo,
+        move_hi=move_hi,
+    )
+    row_count = _overlay_legend_row_count(pdf, items)
+    return (
+        PDF_LEGEND_TOP_GAP_MM
+        + (row_count - 1) * PDF_LEGEND_ROW_MM
+        + PDF_LEGEND_AFTER_ROW_MM
+        + PDF_SLEEP_LEGEND_AFTER_MM
+    )
+
+
+def _draw_overlay_legend(
+    pdf: _DipReportPDF,
+    *,
+    o2_warn: int,
+    o2_critical: int,
+    movement_source: str,
+    move_lo: float,
+    move_hi: float,
+) -> None:
+    pdf.set_font("Helvetica", size=PDF_LEGEND_FONT_SIZE)
+    pdf.set_text_color(*PDF_LEGEND_TEXT_COLOR)
+    items = _overlay_legend_items(
+        o2_warn=o2_warn,
+        o2_critical=o2_critical,
+        movement_source=movement_source,
+        move_lo=move_lo,
+        move_hi=move_hi,
+    )
+    row_y = pdf.get_y() + PDF_LEGEND_TOP_GAP_MM
     x = pdf.l_margin
     right = pdf.w - pdf.r_margin
     for color, dashed, label in items:
         label_width = pdf.get_string_width(label)
         item_width = PDF_LEGEND_SWATCH_WIDTH_MM + PDF_LEGEND_SWATCH_GAP_MM + label_width
         if x > pdf.l_margin and x + item_width > right:
-            row_y += 3.6
+            row_y += PDF_LEGEND_ROW_MM
             x = pdf.l_margin
         _draw_legend_line(pdf, x, row_y, color, dashed=dashed)
         pdf.set_text_color(*PDF_LEGEND_TEXT_COLOR)
         pdf.text(x + PDF_LEGEND_SWATCH_WIDTH_MM + PDF_LEGEND_SWATCH_GAP_MM, row_y + 0.8, label)
         x += item_width + PDF_LEGEND_ITEM_GAP_MM
-    pdf.set_y(row_y + 1.6)
-    pdf.set_font("Helvetica", size=6)
+    pdf.set_y(row_y + PDF_LEGEND_AFTER_ROW_MM)
+    pdf.set_font("Helvetica", size=PDF_SLEEP_LEGEND_FONT_SIZE)
     pdf.set_text_color(*PDF_LEGEND_TEXT_COLOR)
-    pdf.cell(16, 3.4, "Sleep:")
+    pdf.cell(PDF_SLEEP_LEGEND_LABEL_WIDTH_MM, PDF_SLEEP_LEGEND_ROW_MM, "Sleep:")
     for state, label in PDF_SLEEP_LEGEND:
         pdf.set_fill_color(*PDF_SLEEP_BAND_COLORS[state])
-        pdf.rect(pdf.get_x(), pdf.get_y() + 0.6, 3.0, 2.4, style="F")
-        pdf.set_x(pdf.get_x() + 3.6)
-        pdf.cell(pdf.get_string_width(label) + 3.4, 3.4, label)
-    pdf.ln(3.6)
+        pdf.rect(
+            pdf.get_x(),
+            pdf.get_y() + 0.6,
+            PDF_SLEEP_LEGEND_SWATCH_MM,
+            2.4,
+            style="F",
+        )
+        pdf.set_x(pdf.get_x() + PDF_SLEEP_LEGEND_SWATCH_GAP_MM)
+        pdf.cell(
+            pdf.get_string_width(label) + PDF_SLEEP_LEGEND_TEXT_GAP_MM,
+            PDF_SLEEP_LEGEND_ROW_MM,
+            label,
+        )
+    pdf.ln(PDF_SLEEP_LEGEND_AFTER_MM)
 
 
 def _draw_overlay_grid(
@@ -859,6 +952,165 @@ def _draw_overlay_grid(
     pdf.set_line_width(0.2)
 
 
+def _overlay_window_readings(
+    readings: list[OwletReading],
+    dip: RawOxygenDip,
+    tz: tzinfo,
+) -> tuple[datetime, datetime, int, list[OwletReading]]:
+    start, end, window_seconds = episode_graph_window(dip, tz)
+    window = [
+        row
+        for row in readings
+        if start <= _aware(row.recorded_at) <= end and not is_offline_reading(row)
+    ]
+    return start, end, window_seconds, window
+
+
+def _overlay_plot_width_mm() -> float:
+    return PDF_TRACE_WIDTH_MM - PDF_AXIS_LEFT_GUTTER_MM - PDF_AXIS_RIGHT_GUTTER_MM
+
+
+def _multi_cell_height(
+    pdf: _DipReportPDF,
+    text: str,
+    line_height_mm: float,
+) -> float:
+    cleaned = _pdf_safe(text).strip()
+    if not cleaned:
+        return 0.0
+    pdf.set_x(pdf.l_margin)
+    return float(
+        pdf.multi_cell(
+            0,
+            line_height_mm,
+            cleaned,
+            dry_run=True,
+            output="HEIGHT",
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
+        or line_height_mm
+    )
+
+
+def _compact_overlay_height(
+    pdf: _DipReportPDF,
+    readings: list[OwletReading],
+    dip: RawOxygenDip,
+    *,
+    tz: tzinfo,
+    movement_source: str,
+    o2_warn: int,
+    o2_critical: int,
+) -> float:
+    start, end, window_seconds, window = _overlay_window_readings(readings, dip, tz)
+    if len(window) < 2:
+        return COMPACT_GRAPH_EMPTY_OVERLAY_LINE_MM
+    _mv_pts, mv_vals = _collect_series(
+        window, lambda row: movement_value(row, movement_source), allow_zero=True
+    )
+    left = pdf.l_margin + PDF_AXIS_LEFT_GUTTER_MM
+    width = _overlay_plot_width_mm()
+    pdf.set_font("Helvetica", size=PDF_TIME_SHORT_LABEL_FONT_SIZE)
+    short_label_width = pdf.get_string_width(":05")
+    pdf.set_font("Helvetica", "B", PDF_TIME_FULL_LABEL_FONT_SIZE)
+    full_label_width = pdf.get_string_width("00:00:00")
+    t0 = start.timestamp()
+    t1 = max(end.timestamp(), t0 + 1)
+    window_start = datetime.fromtimestamp(t0, tz=UTC)
+    window_end = datetime.fromtimestamp(t1, tz=UTC)
+    _label_step, rotate_short_labels, _time_labels = plan_episode_time_labels(
+        window_start,
+        window_end,
+        tz,
+        window_seconds=window_seconds,
+        plot_left_mm=left,
+        plot_width_mm=width,
+        short_label_width_mm=short_label_width,
+        full_label_width_mm=full_label_width,
+    )
+    label_row = (
+        PDF_TIME_AXIS_ROTATED_LABEL_ROW_MM
+        if rotate_short_labels
+        else PDF_TIME_AXIS_LABEL_ROW_MM
+    )
+    move_lo = min(mv_vals) if mv_vals else 0
+    move_hi = max(mv_vals) if mv_vals else 0
+    return (
+        PDF_OVERLAY_TOP_PAD_MM
+        + COMPACT_CHART_HEIGHT_MM
+        + COMPACT_GRAPH_AFTER_PLOT_GAP_MM
+        + label_row
+        + COMPACT_GRAPH_CAPTION_LINE_MM
+        + _overlay_legend_height(
+            pdf,
+            o2_warn=o2_warn,
+            o2_critical=o2_critical,
+            movement_source=movement_source,
+            move_lo=float(move_lo),
+            move_hi=float(move_hi),
+        )
+        + COMPACT_GRAPH_STATS_LINE_MM
+    )
+
+
+def _compact_graph_block_height(
+    pdf: _DipReportPDF,
+    *,
+    header: str,
+    suspect_text: str,
+    note_text: str,
+    dip: RawOxygenDip,
+    readings: list[OwletReading],
+    tz: tzinfo,
+    movement_source: str,
+    o2_warn: int,
+    o2_critical: int,
+) -> float:
+    pdf.set_font("Helvetica", "B", COMPACT_GRAPH_HEADER_FONT_SIZE)
+    height = _multi_cell_height(pdf, header, COMPACT_GRAPH_HEADER_LINE_MM)
+    if suspect_text.strip():
+        pdf.set_font("Helvetica", "B", PDF_TABLE_FONT_SIZE)
+        height += _multi_cell_height(
+            pdf, suspect_text, COMPACT_GRAPH_NOTE_LINE_MM
+        )
+    if note_text.strip():
+        pdf.set_font("Helvetica", "I", PDF_TABLE_FONT_SIZE)
+        height += _multi_cell_height(
+            pdf, PDF_NOTE_PREFIX + note_text, COMPACT_GRAPH_NOTE_LINE_MM
+        )
+    height += _compact_overlay_height(
+        pdf,
+        readings,
+        dip,
+        tz=tz,
+        movement_source=movement_source,
+        o2_warn=o2_warn,
+        o2_critical=o2_critical,
+    )
+    height += COMPACT_GRAPH_BLOCK_GAP_MM + COMPACT_GRAPH_BLOCK_PAD_MM
+    return height
+
+
+def _compact_graph_header(
+    heading_noun: str,
+    index: int,
+    dip: RawOxygenDip,
+    tz: tzinfo,
+    o2_warn: int,
+) -> str:
+    return (
+        f"{heading_noun} {index}: {format_clock(dip.start_at, tz)}  "
+        f"{format_stretch_length_label(dip, warn=o2_warn)}  "
+        f"lowest O2 {dip.lowest_oxygen:.1f}%  "
+        f"{_sleep_context(dip)}"
+    )
+
+
+def _overlay_dip_for_graph(dip: RawOxygenDip) -> RawOxygenDip:
+    return overlay_dip_for_stretch(dip) if hasattr(dip, "member_dips") else dip
+
+
 def draw_dip_overlay_chart(
     pdf: _DipReportPDF,
     readings: list[OwletReading],
@@ -872,12 +1124,7 @@ def draw_dip_overlay_chart(
     show_legend: bool = True,
 ) -> tuple[datetime, datetime]:
     """Draw one compact overlay of O2, HR, and movement for a single raw dip."""
-    start, end, window_seconds = episode_graph_window(dip, tz)
-    window = [
-        row
-        for row in readings
-        if start <= _aware(row.recorded_at) <= end and not is_offline_reading(row)
-    ]
+    start, end, window_seconds, window = _overlay_window_readings(readings, dip, tz)
     if not compact:
         pdf.set_font("Helvetica", size=7.5)
         pdf.set_text_color(50, 50, 50)
@@ -909,7 +1156,7 @@ def draw_dip_overlay_chart(
     samples = _overlay_samples(window, movement_source)
     nadir_index = _nadir_sample_index(samples, dip.lowest_oxygen_at)
     left = pdf.l_margin + PDF_AXIS_LEFT_GUTTER_MM
-    width = PDF_TRACE_WIDTH_MM - PDF_AXIS_LEFT_GUTTER_MM - PDF_AXIS_RIGHT_GUTTER_MM
+    width = _overlay_plot_width_mm()
     t0 = start.timestamp()
     t1 = max(end.timestamp(), t0 + 1)
     span = max(t1 - t0, 1)
@@ -1083,7 +1330,7 @@ def draw_dip_overlay_chart(
         pdf.text(mv_label_x, label_y, f"{value:.0f}")
         last_mv_label_y = label_y
 
-    pdf.set_y(top + height + 1)
+    pdf.set_y(top + height + COMPACT_GRAPH_AFTER_PLOT_GAP_MM)
     tick_y = pdf.get_y()
     pdf.set_font("Helvetica", size=PDF_TIME_SHORT_LABEL_FONT_SIZE)
     short_label_width = pdf.get_string_width(":05")
@@ -1124,12 +1371,12 @@ def draw_dip_overlay_chart(
         else PDF_TIME_AXIS_LABEL_ROW_MM
     )
     pdf.set_y(tick_y + label_row)
-    pdf.set_font("Helvetica", size=6)
+    pdf.set_font("Helvetica", size=COMPACT_GRAPH_CAPTION_FONT_SIZE)
     pdf.set_text_color(80, 80, 80)
     zone = "SAST" if getattr(tz, "key", "") == "Africa/Johannesburg" else timezone_label(tz)
     pdf.cell(
         0,
-        3.2,
+        COMPACT_GRAPH_CAPTION_LINE_MM,
         format_episode_time_caption(zone, window_seconds, label_step),
         new_x=XPos.LMARGIN,
         new_y=YPos.NEXT,
@@ -1180,7 +1427,13 @@ def draw_dip_overlay_chart(
         "movement -" if dip.peak_movement is None else f"peak movement {dip.peak_movement:.0f}"
     )
     pdf.set_text_color(40, 40, 40)
-    pdf.cell(0, 4, f"{lowest}   {hr_note}   {move_note}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.cell(
+        0,
+        COMPACT_GRAPH_STATS_LINE_MM,
+        f"{lowest}   {hr_note}   {move_note}",
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
     return start, end
 
 
@@ -1365,7 +1618,7 @@ def _draw_suspect_line(pdf: _DipReportPDF, text: str) -> None:
     pdf.set_text_color(140, 70, 10)
     pdf.multi_cell(
         0,
-        PDF_TABLE_LINE_HEIGHT_MM + 0.4,
+        COMPACT_GRAPH_NOTE_LINE_MM,
         cleaned,
         new_x=XPos.LMARGIN,
         new_y=YPos.NEXT,
@@ -1383,7 +1636,7 @@ def _draw_note_line(pdf: _DipReportPDF, text: str) -> None:
     pdf.set_text_color(70, 70, 70)
     pdf.multi_cell(
         0,
-        PDF_TABLE_LINE_HEIGHT_MM + 0.4,
+        COMPACT_GRAPH_NOTE_LINE_MM,
         PDF_NOTE_PREFIX + cleaned,
         new_x=XPos.LMARGIN,
         new_y=YPos.NEXT,
@@ -1847,54 +2100,98 @@ def _draw_compact_dip_graphs(
 ) -> None:
     if not dips:
         return
-    if pdf.get_y() + GRAPH_SECTION_MIN_SPACE_MM > PDF_PAGE_BOTTOM_MM:
-        pdf.add_page()
-    else:
-        pdf.ln(3)
-    pdf.set_font("Helvetica", "B", 12)
-    pdf.set_text_color(20, 20, 20)
-    pdf.cell(0, 7, PDF_GRAPH_SECTION_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-    drawn_on_page = 0
-    for index, dip in enumerate(dips, start=1):
-        needs_new_page = (
-            drawn_on_page >= graphs_per_page
-            or pdf.get_y() + COMPACT_GRAPH_BLOCK_MM > PDF_PAGE_BOTTOM_MM
-        )
-        if needs_new_page:
-            pdf.add_page()
-            pdf.set_font("Helvetica", "B", 12)
-            pdf.set_text_color(20, 20, 20)
-            pdf.cell(0, 7, PDF_GRAPH_SECTION_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-            drawn_on_page = 0
-        pdf.set_font("Helvetica", "B", 9)
-        pdf.set_text_color(20, 20, 20)
-        pdf.multi_cell(
-            0,
-            4.5,
-            f"{heading_noun} {index}: {format_clock(dip.start_at, tz)}  "
-            f"{format_stretch_length_label(dip, warn=o2_warn)}  "
-            f"lowest O2 {dip.lowest_oxygen:.1f}%  "
-            f"{_sleep_context(dip)}",
-            new_x=XPos.LMARGIN,
-            new_y=YPos.NEXT,
-        )
+
+    def graph_notes(index: int) -> str:
+        if index - 1 < len(notes_by_index) and notes_by_index[index - 1]:
+            return _notes_text(notes_by_index[index - 1], tz)
+        return ""
+
+    def graph_suspect(dip: RawOxygenDip) -> str:
         assessment = assessment_for_dip(dip, assessments)
         if assessment is not None and assessment.suspect:
-            _draw_suspect_line(pdf, assessment.tag)
-        if index - 1 < len(notes_by_index) and notes_by_index[index - 1]:
-            _draw_note_line(pdf, _notes_text(notes_by_index[index - 1], tz))
-        draw_dip_overlay_chart(
+            return assessment.tag
+        return ""
+
+    def graph_block_height(index: int, dip: RawOxygenDip) -> float:
+        return _compact_graph_block_height(
             pdf,
-            readings,
-            overlay_dip_for_stretch(dip) if hasattr(dip, "member_dips") else dip,
+            header=_compact_graph_header(heading_noun, index, dip, tz, o2_warn),
+            suspect_text=graph_suspect(dip),
+            note_text=graph_notes(index),
+            dip=_overlay_dip_for_graph(dip),
+            readings=readings,
             tz=tz,
             movement_source=movement_source,
             o2_warn=o2_warn,
             o2_critical=o2_critical,
-            compact=True,
-            show_legend=True,
         )
-        pdf.ln(1.5)
+
+    def draw_section_title() -> None:
+        pdf.set_font("Helvetica", "B", GRAPH_SECTION_TITLE_FONT_SIZE)
+        pdf.set_text_color(20, 20, 20)
+        pdf.cell(
+            0,
+            GRAPH_SECTION_TITLE_LINE_MM,
+            PDF_GRAPH_SECTION_TITLE,
+            new_x=XPos.LMARGIN,
+            new_y=YPos.NEXT,
+        )
+
+    first_block_height = graph_block_height(1, dips[0])
+    section_needed = (
+        GRAPH_SECTION_LEADING_GAP_MM
+        + GRAPH_SECTION_TITLE_LINE_MM
+        + first_block_height
+    )
+    if pdf.get_y() + section_needed > PDF_PAGE_BOTTOM_MM:
+        pdf.add_page()
+    else:
+        pdf.ln(GRAPH_SECTION_LEADING_GAP_MM)
+    draw_section_title()
+    drawn_on_page = 0
+    for index, dip in enumerate(dips, start=1):
+        block_height = graph_block_height(index, dip)
+        needs_new_page = (
+            drawn_on_page >= graphs_per_page
+            or pdf.get_y() + block_height > PDF_PAGE_BOTTOM_MM
+        )
+        if needs_new_page:
+            pdf.add_page()
+            draw_section_title()
+            drawn_on_page = 0
+        pdf.set_auto_page_break(auto=False)
+        try:
+            pdf.set_font("Helvetica", "B", COMPACT_GRAPH_HEADER_FONT_SIZE)
+            pdf.set_text_color(20, 20, 20)
+            pdf.multi_cell(
+                0,
+                COMPACT_GRAPH_HEADER_LINE_MM,
+                _compact_graph_header(heading_noun, index, dip, tz, o2_warn),
+                new_x=XPos.LMARGIN,
+                new_y=YPos.NEXT,
+            )
+            suspect_text = graph_suspect(dip)
+            if suspect_text:
+                _draw_suspect_line(pdf, suspect_text)
+            note_text = graph_notes(index)
+            if note_text:
+                _draw_note_line(pdf, note_text)
+            draw_dip_overlay_chart(
+                pdf,
+                readings,
+                _overlay_dip_for_graph(dip),
+                tz=tz,
+                movement_source=movement_source,
+                o2_warn=o2_warn,
+                o2_critical=o2_critical,
+                compact=True,
+                show_legend=True,
+            )
+            pdf.ln(COMPACT_GRAPH_BLOCK_GAP_MM)
+        finally:
+            pdf.set_auto_page_break(
+                auto=True, margin=PDF_AUTO_PAGE_BREAK_MARGIN_MM
+            )
         drawn_on_page += 1
 
 
@@ -1939,7 +2236,7 @@ def render_oxygen_dip_pdf(
 ) -> bytes:
     pdf = _DipReportPDF(orientation="P", unit="mm", format=PDF_PAGE_FORMAT)
     pdf.set_compression(False)
-    pdf.set_auto_page_break(auto=True, margin=16)
+    pdf.set_auto_page_break(auto=True, margin=PDF_AUTO_PAGE_BREAK_MARGIN_MM)
     pdf.set_margins(PDF_MARGIN_MM, PDF_MARGIN_MM, PDF_MARGIN_MM)
     pdf.add_page()
 
