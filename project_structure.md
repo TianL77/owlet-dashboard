@@ -9,6 +9,7 @@ Owlet Dashboard is a FastAPI app with a browser UI and an optional Tauri desktop
 - `app/feed_window.py` — feed start/end windows, derived duration, in-progress vs estimated end, and labels such as `Feed 03:03-03:15 (12 min)`
 - `app/feed_window_stats.py` — per-feed O2 and movement during the feed and in the 30/60 minutes after it ends
 - `app/store.py` — SQLite persistence, including additive `care_events` columns (`amount_ml`, `amount_unit`, `thickener_ml`, `thickener_name`, `ends_at`)
+- `app/config.py` — settings and `display_timezone` for server-rendered clocks
 - `app/dip_notes.py` — timestamp-anchored dip notes, matching, deep links, annotation-prompt copy and settings
 - `app/now_page.py` — Today dashboard, including signed-in feed logging and dip-note sheets
 - `app/night_page.py` — Tonight report, including dip notes on oxygen-event rows
@@ -38,7 +39,7 @@ Dip notes added from Today or Tonight resolve the real raw stretch through `/api
 
 Dip notes are stored as `care_events` with kind `Dip note`. Each note keeps a clock time in `at`, plus optional `dip_start_at` / `dip_end_at` snapshots. Dashboard matching prefers an overlapping stretch, then the nearest stretch within 120 seconds. PDF tables relate a note from 10 minutes before a dip or episode through 5 minutes after, and show the offset. Notes that match nothing still appear inline in time order.
 
-Live annotation prompts reuse Web Push. They fire after a live stretch lasts at least the account minimum (default 10 seconds), reuse one notification tag as the stretch grows, and honour a cooldown before a new stretch can prompt again. The copy is labelled as an annotation prompt; the Owlet Base Station remains the alarm.
+Live annotation prompts reuse Web Push. They fire after a live stretch lasts at least the account minimum (default 10 seconds), reuse one notification tag as the stretch grows, and honour a cooldown before a new stretch can prompt again. The copy is labelled as an annotation prompt; the Owlet Base Station remains the alarm. Prompt clocks, readiness clocks, PDF fallbacks, feed-window API labels, and rollup API labels use the dashboard display timezone (`app/config.py` `display_timezone`): the saved IANA zone, then the browser zone saved while Auto is selected, then the saved device offset, then `OWLET_DISPLAY_TIMEZONE`. Stored timestamps stay UTC. The prompt shows one clock, such as `13:16:12`. Sample mode skips the page-load timezone save because sample account writes stay read-only.
 
 ## Tests
 
@@ -53,6 +54,7 @@ Live annotation prompts reuse Web Push. They fire after a live stretch lasts at 
 - `tests/test_oxygen_dip_axes.py` — heart-rate and movement axis bounds and step sizes
 - `tests/test_oxygen_dip_time_axis.py` — fixed episode graph windows and 5-second time labels
 - `tests/test_dip_notes.py` — note matching, CRUD, PDF notes, share-mode protection, annotation-prompt trigger/dedupe/cooldown/deep link
+- `tests/test_display_timezone.py` — dashboard display timezone for notification and API clocks
 - `tests/test_api.py` / `tests/test_share_page.py` — feed logging and share-mode write protection
 - `tests/test_feed_units.py` — millilitre conversion, combined feeds, form labels, PDF amounts
 - `tests/test_feed_window.py` — feed start/end logging, validation, in-progress feeds, legacy rows, during/after-feed buckets, and PDF window labels

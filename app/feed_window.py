@@ -191,7 +191,10 @@ def feed_window_end_for_overlap(
 
 
 def _clock_text(moment: datetime, tz: tzinfo | None) -> str:
-    local = moment.astimezone(tz) if tz is not None else moment
+    from app.config import display_timezone
+
+    zone = tz if tz is not None else display_timezone()
+    local = moment.astimezone(zone)
     return local.strftime("%H:%M")
 
 
@@ -222,6 +225,7 @@ def enrich_feed_event(
     event: dict[str, Any],
     *,
     now: datetime | None = None,
+    tz: tzinfo | None = None,
 ) -> dict[str, Any]:
     """Add derived window fields on read. Does not change stored columns."""
     if str(event.get("kind") or "") != CARE_EVENT_FEED_KIND:
@@ -232,7 +236,7 @@ def enrich_feed_event(
     event["feed_in_progress"] = window.in_progress
     event["feed_end_estimated"] = window.end_estimated
     event["feed_end_source"] = window.end_source
-    event["feed_window_label"] = format_feed_window_label(event, now=now)
+    event["feed_window_label"] = format_feed_window_label(event, tz, now=now)
     if window.end_at is not None and not event.get(CARE_EVENT_ENDS_AT_COLUMN):
         event["resolved_ends_at"] = window.end_at.isoformat()
     elif event.get(CARE_EVENT_ENDS_AT_COLUMN):
@@ -240,6 +244,14 @@ def enrich_feed_event(
     else:
         event["resolved_ends_at"] = None
     return event
+
+
+def relabel_feed_events(events: list[dict[str, Any]], tz: tzinfo) -> list[dict[str, Any]]:
+    """Rewrite feed window labels in the display zone. Stored times stay unchanged."""
+    for event in events:
+        if str(event.get("kind") or "") == CARE_EVENT_FEED_KIND:
+            event["feed_window_label"] = format_feed_window_label(event, tz)
+    return events
 
 
 def logged_feed_windows(

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
 from app.analytics import resolve_o2_thresholds
-from app.config import account_timezone
+from app.config import display_timezone
 from app.dip_notes import (
     DIP_NOTE_LOOKBACK_SECONDS,
     DIP_NOTE_PUSH_EVENT,
@@ -294,7 +294,7 @@ class Poller:
             now_ts = reading.recorded_at.timestamp()
             if last_sent and now_ts - last_sent < settings["cooldown_seconds"]:
                 return
-        tz = account_timezone(prefs)
+        tz = display_timezone(prefs)
         focus_at = active.lowest_oxygen_at or active.start_at
         event = NotificationEvent(
             device_serial=reading.device_serial,
@@ -348,7 +348,7 @@ class Poller:
         report_time = _parse_clock(prefs.get("readiness_report_time"))
         if report_time is None:
             return
-        now_local = datetime.now(account_timezone(prefs))
+        now_local = datetime.now(display_timezone(prefs))
         fire_local = now_local.replace(
             hour=report_time[0], minute=report_time[1], second=0, microsecond=0
         )
