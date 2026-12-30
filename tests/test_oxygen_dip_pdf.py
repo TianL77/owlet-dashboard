@@ -318,7 +318,8 @@ async def test_summary_pdf_keeps_only_clean_dips_of_at_least_45_seconds(bundle):
     assert "45s" in summary_text
     assert "time below the warning level is at least 45s" in summary_text
     assert "Raw dips: 2" in summary_text
-    assert "Dips >= 45s: 1" in summary_text
+    assert "Long low-O2 stretches" in summary_text
+    assert "45 s+" in summary_text
     empty = bundle["client"].get(
         PDF_URL,
         params={
@@ -387,7 +388,8 @@ async def test_summary_pdf_keeps_continuous_stretch_across_brief_motion(bundle):
         },
     )
     text = summary.content.decode("latin-1", errors="ignore")
-    assert "Dips >= 45s: 1" in text
+    assert "Long low-O2 stretches" in text
+    assert "45 s+" in text
     assert "No dips >= 45s" not in text
 
 
@@ -414,7 +416,9 @@ async def test_summary_pdf_excludes_imported_averages_from_duration_filter(bundl
         },
     )
     text = summary.content.decode("latin-1", errors="ignore")
-    assert "Dips >= 45s: 0" in text
+    assert "Long low-O2 stretches" in text
+    assert "45 s+" in text
+    assert "Dips >= 45s" not in text
     full = bundle["client"].get(PDF_URL, params={"date": "2026-07-02", "tz": "America/New_York"})
     full_text = full.content.decode("latin-1", errors="ignore")
     assert "Imported Owlet history" in full_text
