@@ -308,7 +308,7 @@ def test_pdf_page_one_includes_findings_glossary_and_suspect_tag():
     assert "clear sleep stage" in text
     assert "Suspect:" in text
     assert "Excluding suspect stretches" in text
-    assert "As recorded" in text
+    assert "Episode summary" not in text
     assert "not a medical monitor" in text
     assert "Sleep state" in text
     assert "Long dips" in text

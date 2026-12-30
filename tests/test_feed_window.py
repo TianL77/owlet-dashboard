@@ -16,7 +16,11 @@ from app.feed_window import (
     normalize_feed_write,
     resolve_feed_window,
 )
-from app.feed_window_stats import build_feed_window_summaries
+from app.feed_window_stats import (
+    FEED_WINDOW_NO_SOCK_DATA,
+    build_feed_window_summaries,
+    format_feed_window_stats_cell,
+)
 from app.main import create_app
 from app.models import OwletReading
 from app.oxygen_dip_labels import DAILY_GRAPHS_PER_PAGE, count_noun
@@ -191,6 +195,23 @@ def test_during_feed_and_after_feed_buckets_use_the_feed_end():
     assert summaries[0]["after"][1]["seconds_below_warn"] > 0
 
 
+def test_feed_window_cell_distinguishes_missing_sock_data_from_no_dips():
+    assert format_feed_window_stats_cell({"monitored_seconds": 0}, warn=90) == FEED_WINDOW_NO_SOCK_DATA
+    quiet = format_feed_window_stats_cell(
+        {
+            "monitored_seconds": 60,
+            "seconds_below_warn": 0,
+            "lowest_oxygen": 97,
+            "average_movement": 2,
+            "movement_share_percent": 0,
+        },
+        warn=90,
+    )
+    assert quiet.startswith("0s below 90%")
+    assert FEED_WINDOW_NO_SOCK_DATA not in quiet
+    assert "No dips recorded" not in quiet
+
+
 def test_nearby_feed_label_uses_the_logged_window():
     dip_at = START + timedelta(minutes=40)
     label = format_feed_before_label(
@@ -234,6 +255,7 @@ def test_pdf_lists_feed_window_and_plain_count_labels():
     assert "Feed 03:03-03:15 (12 min)" in text
     assert "During feed" in text
     assert "Around each feed" in text
+    assert "No readings" not in text
     assert "1 stretches" not in text
     assert "logged feed(s)" not in text
     assert "nadir" not in text.lower()

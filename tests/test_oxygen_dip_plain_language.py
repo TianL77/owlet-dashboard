@@ -212,9 +212,16 @@ def test_pdf_page_one_and_tables_use_plain_language_and_inline_notes():
         assert "clear sleep stage" in text
         assert "Dip graphs" in text
         assert "Interval values" not in text
-    assert "Episodes" in daily_text
-    assert "Appendix: All raw dips" in daily_text
+    assert "Episode summary" not in daily_text
+    assert "Appendix: All raw dips" not in daily_text
+    assert "Dip graphs" in daily_text
     assert "Long dips" in summary_text
+    assert "Episode summary" not in summary_text
+    assert "Appendix: All raw dips" not in summary_text
+    for text in (daily_text, summary_text):
+        assert text.index("Sleep-state breakdown") < text.index("Credible events")
+        assert text.index("Logged feeds") < text.index("Credible events")
+        assert text.index("Around each feed") < text.index("Credible events")
     assert "handling" not in daily_text.lower() or "Burping after feed" in daily_text
     assert _page_count(summary_pdf) <= 4
     assert _page_count(daily_pdf) < 20

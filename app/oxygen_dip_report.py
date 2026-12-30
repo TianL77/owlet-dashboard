@@ -39,7 +39,6 @@ from app.models import OwletReading
 from app.oxygen_dip_clusters import (
     format_stretch_length_label,
     overlay_dip_for_stretch,
-    stretch_ranking_key,
 )
 from app.oxygen_dip_findings import (
     CREDIBLE_EVENTS_TITLE,
@@ -49,10 +48,7 @@ from app.oxygen_dip_findings import (
     build_key_findings,
     format_feed_cycle_source_note,
 )
-from app.oxygen_dip_flags import (
-    PDF_SUSPECT_KEPT_NOTE,
-    assessment_for_dip,
-)
+from app.oxygen_dip_flags import assessment_for_dip
 from app.oxygen_dip_labels import (
     COMPACT_CHART_HEIGHT_MM,
     COMPACT_GRAPH_BLOCK_MM,
@@ -79,10 +75,8 @@ from app.oxygen_dip_labels import (
     NOTABLE_EPISODE_MIN_SECONDS,
     O2_AXIS_MAJOR_STEP_PERCENT,
     O2_AXIS_MINOR_STEP_PERCENT,
-    PDF_APPENDIX_TITLE,
     PDF_AXIS_LABEL_MIN_GAP_MM,
     PDF_AXIS_TARGET_MAX_LABELS,
-    PDF_EPISODE_TABLE_TITLE,
     PDF_GRAPH_SECTION_TITLE,
     PDF_HR_AXIS_PAD_BPM,
     PDF_HR_AXIS_STEP_BPM,
@@ -95,15 +89,12 @@ from app.oxygen_dip_labels import (
     PDF_O2_LABEL_CROWDED_STEP_PERCENT,
     PDF_O2_LABEL_MIN_GAP_MM,
     PDF_O2_LABEL_STEP_PERCENT,
-    PDF_RAW_DIP_APPENDIX_TITLE,
     PDF_SUMMARY_RANKING_NOTE,
     PDF_SUMMARY_STRETCH_COUNT_LABEL,
     SUMMARY_GRAPHS_PER_PAGE,
     count_noun,
     seconds_below_critical_label,
     seconds_below_warn_per_hour_label,
-    time_below_critical_label,
-    time_below_warn_label,
 )
 from app.oxygen_dip_summary import group_stretches_into_episodes
 from app.oxygen_dip_time_axis import (
@@ -214,8 +205,6 @@ PDF_GLANCE_LABEL_WIDTH_MM = 52
 PDF_GLANCE_VALUE_WIDTH_MM = 134
 PDF_CREDIBLE_WIDTHS = (18, 58, 14, 28, 34, 34)
 PDF_LONG_DIP_WIDTHS = (18, 58, 14, 28, 20, 48)
-PDF_EPISODE_WIDTHS = (18, 16, 58, 14, 28, 52)
-PDF_RAW_APPENDIX_WIDTHS = (18, 42, 12, 14, 16, 18, 20, 46)
 PDF_FEED_TABLE_WIDTHS = (42, 36, 22, 24, 62)
 PDF_FEED_SUMMARY_WIDTHS = (48, 28, 110)
 PDF_FINDINGS_FONT_SIZE = 8
@@ -1363,7 +1352,8 @@ def _draw_unmatched_notes(pdf: _DipReportPDF, report: dict[str, Any], tz: tzinfo
             except ValueError:
                 clock = ""
         text = format_note_text([note])
-        line = f"{clock}  {text}".strip() if clock else text
+        labeled = f"Care note: {text}" if text else "Care note"
+        line = f"{clock}  {labeled}".strip() if clock else labeled
         _draw_note_line(pdf, line)
 
 
@@ -1553,6 +1543,8 @@ def _draw_glance_metrics(pdf: _DipReportPDF, metrics: list[dict[str, Any]]) -> N
 def _draw_key_findings_glance(
     pdf: _DipReportPDF,
     findings: dict[str, Any],
+    report: dict[str, Any] | None = None,
+    tz: tzinfo | None = None,
 ) -> None:
     pdf.set_font("Helvetica", "B", 12)
     pdf.set_text_color(20, 20, 20)
@@ -1561,6 +1553,10 @@ def _draw_key_findings_glance(
     pdf.cell(0, 5, GLANCE_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     glance = findings.get("glance") or {}
     _draw_glance_metrics(pdf, list(glance.get("metrics") or []))
+
+    if report is not None and tz is not None:
+        _draw_sleep_state_breakdown(pdf, report)
+        _draw_logged_feeds(pdf, report, tz)
 
     credible_events = list(findings.get("credible_events") or [])
     pdf.set_font("Helvetica", "B", 9)
@@ -1654,50 +1650,49 @@ def _draw_key_findings_glance(
     pdf.ln(2)
 
 
-def _draw_episode_block(
-    pdf: _DipReportPDF,
-    report: dict[str, Any],
-    episode: dict[str, Any],
-    *,
-    heading: str,
-) -> None:
-    pdf.set_font("Helvetica", "B", 10)
+def _draw_sleep_state_breakdown(pdf: _DipReportPDF, report: dict[str, Any]) -> None:
+    summary = report.get("executive_summary") or {}
+    warn = int(report.get("o2_warn") or 90)
+    _ensure_space(pdf, 42)
+    pdf.set_font("Helvetica", "B", 12)
     pdf.set_text_color(20, 20, 20)
-    pdf.cell(0, 5.5, heading, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-    pdf.set_font("Helvetica", size=9)
-    pdf.set_text_color(40, 40, 40)
-    longest_stretch = str(
-        episode.get("longest_stretch_label")
-        or _fmt_seconds(episode.get("longest_stretch_seconds"))
+    pdf.cell(0, 7, "Sleep-state breakdown", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    sleep_headers = (
+        LABEL_STATE,
+        LABEL_MINUTES_MONITORED,
+        seconds_below_warn_per_hour_label(warn),
+        LABEL_STRETCHES,
+        LABEL_LONGEST,
+        LABEL_LOWEST_O2,
     )
-    longest_episode = _fmt_seconds(episode.get("longest_episode_seconds"))
-    pdf.multi_cell(
-        0,
-        4.5,
-        f"Episodes: {int(episode.get('episode_count') or 0)}    "
-        f"Live stretches: {int(episode.get('stretch_count') or 0)}    "
-        f"Longest stretch: {longest_stretch}    "
-        f"Longest episode: {longest_episode}",
-        new_x=XPos.LMARGIN,
-        new_y=YPos.NEXT,
-    )
-    pdf.multi_cell(
-        0,
-        4.5,
-        f"{LABEL_LOWEST_O2}: {_fmt_optional_o2(episode.get('lowest_oxygen'))}    "
-        f"{time_below_warn_label(int(report['o2_warn']))}: {_fmt_seconds(episode.get('seconds_below_warn'))}    "
-        f"{time_below_critical_label(int(report['o2_critical']))}: {_fmt_seconds(episode.get('seconds_below_critical'))}",
-        new_x=XPos.LMARGIN,
-        new_y=YPos.NEXT,
-    )
-    pdf.multi_cell(
-        0,
-        4.5,
-        f"Median {LABEL_TIME_TO_RECOVER.lower()} from lowest O2: {_fmt_seconds(episode.get('median_recovery_seconds'))}    "
-        f"Longest {LABEL_TIME_TO_RECOVER.lower()}: {_fmt_seconds(episode.get('longest_recovery_seconds'))}",
-        new_x=XPos.LMARGIN,
-        new_y=YPos.NEXT,
-    )
+    sleep_widths = (28, 28, 40, 24, 28, 38)
+    sleep_rows = []
+    for row in summary.get("sleep_states") or []:
+        sleep_rows.append((
+            str(row.get("label") or "Unknown"),
+            f"{float(row.get('monitored_minutes') or 0):.1f}",
+            f"{float(row.get('seconds_below_warn_per_monitored_hour') or 0):.1f}",
+            str(int(row.get("stretch_count") or 0)),
+            _fmt_seconds(row.get("longest_stretch_seconds")),
+            _fmt_optional_o2(row.get("lowest_oxygen")),
+        ))
+    _draw_wrapped_table(pdf, sleep_headers, sleep_rows, sleep_widths)
+    excluding_sleep = summary.get("sleep_states_excluding_suspect") or []
+    if excluding_sleep and int(summary.get("suspect_stretch_count") or 0):
+        pdf.set_font("Helvetica", size=8)
+        pdf.set_text_color(70, 70, 70)
+        bits = []
+        for row in excluding_sleep:
+            bits.append(
+                f"{row.get('label')}: longest {_fmt_seconds(row.get('longest_stretch_seconds'))}, "
+                f"{float(row.get('seconds_below_warn_per_monitored_hour') or 0):.1f} "
+                f"{seconds_below_warn_per_hour_label(warn).lower()}"
+            )
+        _draw_kept_together_note(
+            pdf,
+            "Excluding suspect stretches: " + "; ".join(bits) + ".",
+        )
+    pdf.ln(2)
 
 
 def _draw_executive_summary(
@@ -1710,40 +1705,12 @@ def _draw_executive_summary(
     window_end: datetime | None,
 ) -> None:
     summary = report.get("executive_summary") or {}
-    episode = summary.get("episode_summary") or {}
-    excluding = summary.get("episode_summary_excluding_suspect") or {}
     pdf.set_x(pdf.l_margin)
-    pdf.set_font("Helvetica", "B", 12)
-    pdf.set_text_color(20, 20, 20)
-    pdf.cell(0, 7, "Episode summary", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-    _draw_episode_block(pdf, report, episode, heading="As recorded")
-    pdf.multi_cell(
-        0,
-        4.5,
-        f"{LABEL_MINUTES_MONITORED}: {summary.get('monitored_minutes') or 0}",
-        new_x=XPos.LMARGIN,
-        new_y=YPos.NEXT,
-    )
-    if excluding:
-        _draw_episode_block(
-            pdf, report, excluding, heading="Excluding suspect stretches"
-        )
-        pdf.set_font("Helvetica", size=8)
-        pdf.set_text_color(70, 70, 70)
-        pdf.multi_cell(
-            0,
-            4,
-            PDF_SUSPECT_KEPT_NOTE,
-            new_x=XPos.LMARGIN,
-            new_y=YPos.NEXT,
-        )
-        pdf.set_text_color(40, 40, 40)
-    imported = int(episode.get("imported_stretch_count") or 0)
-    if imported or report.get("contains_backfill"):
+    if report.get("contains_backfill"):
         pdf.set_text_color(140, 70, 10)
         pdf.multi_cell(0, 4.5, PDF_IMPORTED_STATS_NOTE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
         pdf.set_text_color(40, 40, 40)
-    pdf.ln(2)
+        pdf.ln(2)
 
     _ensure_space(pdf, 42)
     pdf.set_font("Helvetica", "B", 12)
@@ -1806,47 +1773,6 @@ def _draw_executive_summary(
         )
     pdf.ln(2)
 
-    _ensure_space(pdf, 42)
-    pdf.set_font("Helvetica", "B", 12)
-    pdf.set_text_color(20, 20, 20)
-    pdf.cell(0, 7, "Sleep-state breakdown", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-    sleep_headers = (
-        LABEL_STATE,
-        LABEL_MINUTES_MONITORED,
-        seconds_below_warn_per_hour_label(warn),
-        LABEL_STRETCHES,
-        LABEL_LONGEST,
-        LABEL_LOWEST_O2,
-    )
-    sleep_widths = (28, 28, 40, 24, 28, 38)
-    sleep_rows = []
-    for row in summary.get("sleep_states") or []:
-        sleep_rows.append((
-            str(row.get("label") or "Unknown"),
-            f"{float(row.get('monitored_minutes') or 0):.1f}",
-            f"{float(row.get('seconds_below_warn_per_monitored_hour') or 0):.1f}",
-            str(int(row.get("stretch_count") or 0)),
-            _fmt_seconds(row.get("longest_stretch_seconds")),
-            _fmt_optional_o2(row.get("lowest_oxygen")),
-        ))
-    _draw_wrapped_table(pdf, sleep_headers, sleep_rows, sleep_widths)
-    excluding_sleep = summary.get("sleep_states_excluding_suspect") or []
-    if excluding_sleep and int(summary.get("suspect_stretch_count") or 0):
-        pdf.set_font("Helvetica", size=8)
-        pdf.set_text_color(70, 70, 70)
-        bits = []
-        for row in excluding_sleep:
-            bits.append(
-                f"{row.get('label')}: longest {_fmt_seconds(row.get('longest_stretch_seconds'))}, "
-                f"{float(row.get('seconds_below_warn_per_monitored_hour') or 0):.1f} "
-                f"{seconds_below_warn_per_hour_label(warn).lower()}"
-            )
-        _draw_kept_together_note(
-            pdf,
-            "Excluding suspect stretches: " + "; ".join(bits) + ".",
-        )
-    pdf.ln(2)
-
 
 def _notes_text(notes: list[dict[str, Any]], tz: tzinfo) -> str:
     parts = [format_related_note(note, tz) for note in notes]
@@ -1869,18 +1795,6 @@ def _nearby_care_text(
         bits.append(note_text)
     bits.append(format_feed_before_label(start, care_events, tz))
     return " | ".join(bits)
-
-
-def _episode_sleep_label(episode) -> str:
-    seconds: dict[str, int] = {}
-    for dip in episode.dips:
-        for state, value in (dip.sleep_state_seconds or {}).items():
-            seconds[state] = seconds.get(state, 0) + int(value)
-    if not seconds:
-        return "Unknown"
-    from app.oxygen_dips import format_sleep_state_summary
-
-    return format_sleep_state_summary(seconds)
 
 
 def _episode_is_notable(
@@ -2105,7 +2019,7 @@ def render_oxygen_dip_pdf(
         day_start=window_start,
         day_end=window_end,
     )
-    _draw_key_findings_glance(pdf, findings)
+    _draw_key_findings_glance(pdf, findings, report, tz)
 
     dips: list[RawOxygenDip] = report["dips"]
     readings: list[OwletReading] = report["readings"]
@@ -2137,11 +2051,11 @@ def render_oxygen_dip_pdf(
             window_start=window_start,
             window_end=window_end,
         )
-        _draw_logged_feeds(pdf, report, tz)
         return bytes(pdf.output())
 
     if summary_report:
-        pdf.add_page()
+        if pdf.get_y() + 42 > PDF_PAGE_BOTTOM_MM:
+            pdf.add_page()
         pdf.set_font("Helvetica", "B", 12)
         pdf.set_text_color(20, 20, 20)
         pdf.cell(0, 7, PDF_LONG_DIP_TABLE_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -2194,7 +2108,6 @@ def render_oxygen_dip_pdf(
             window_start=window_start,
             window_end=window_end,
         )
-        _draw_logged_feeds(pdf, report, tz)
         _draw_compact_dip_graphs(
             pdf,
             dips=dips,
@@ -2214,58 +2127,16 @@ def render_oxygen_dip_pdf(
         ]
         from app.dip_notes import dip_notes_only
 
-        episode_notes, episode_unmatched = relate_notes_to_windows(
+        episode_notes, _unmatched_episode_notes = relate_notes_to_windows(
             dip_notes_only(care_events), episode_windows
         )
-        pdf.add_page()
-        pdf.set_font("Helvetica", "B", 12)
-        pdf.set_text_color(20, 20, 20)
-        pdf.cell(0, 7, PDF_EPISODE_TABLE_TITLE, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-        headers = (
-            LABEL_START,
-            LABEL_STRETCHES,
-            LABEL_LONGEST,
-            LABEL_LOWEST_O2,
-            LABEL_SLEEP_STATE,
-            LABEL_NEARBY_CARE,
-        )
-        prepared = []
         notable_dips: list[RawOxygenDip] = []
         notable_notes: list[list[dict[str, Any]]] = []
-        notable_assessments: list[Any] = []
         dip_index = {
             _aware(dip.start_at).isoformat(): index for index, dip in enumerate(dips)
         }
         for index, episode in enumerate(episodes):
-            start = format_clock(episode.start_at, tz)
             notes = episode_notes[index] if index < len(episode_notes) else []
-            tags = []
-            for dip in episode.dips:
-                assessment = assessment_for_dip(dip, listed_assessments)
-                if assessment is not None and assessment.suspect:
-                    tags.append(assessment.tag)
-            care = _nearby_care_text(
-                start=episode.start_at,
-                notes=notes,
-                care_events=care_events,
-                tz=tz,
-                assessment_tag="; ".join(dict.fromkeys(tags)),
-            )
-            longest_in_episode = min(episode.dips, key=stretch_ranking_key)
-            prepared.append(
-                (
-                    _aware(episode.start_at),
-                    (
-                        start,
-                        str(len(episode.dips)),
-                        format_stretch_length_label(longest_in_episode, warn=o2_warn),
-                        f"{episode.lowest_oxygen:.1f}%",
-                        _episode_sleep_label(episode),
-                        care,
-                    ),
-                    "",
-                )
-            )
             if _episode_is_notable(episode, notes=notes, o2_critical=o2_critical):
                 representative = min(episode.dips, key=lambda dip: dip.lowest_oxygen)
                 notable_dips.append(representative)
@@ -2275,13 +2146,7 @@ def render_oxygen_dip_pdf(
                     if match_index is not None and match_index < len(matched_notes)
                     else notes
                 )
-                notable_assessments.append(
-                    assessment_for_dip(representative, listed_assessments)
-                )
-        table_rows, table_notes = _interleave_unmatched_notes(
-            prepared, episode_unmatched or unmatched_notes, tz, len(headers)
-        )
-        _draw_wrapped_table(pdf, headers, table_rows, PDF_EPISODE_WIDTHS, notes=table_notes)
+        _draw_unmatched_notes(pdf, report, tz)
         _draw_executive_summary(
             pdf,
             report,
@@ -2290,7 +2155,6 @@ def render_oxygen_dip_pdf(
             window_start=window_start,
             window_end=window_end,
         )
-        _draw_logged_feeds(pdf, report, tz)
         _draw_compact_dip_graphs(
             pdf,
             dips=notable_dips,
@@ -2303,54 +2167,6 @@ def render_oxygen_dip_pdf(
             o2_critical=o2_critical,
             graphs_per_page=DAILY_GRAPHS_PER_PAGE,
             heading_noun="Episode",
-        )
-
-        raw_dips = list(report.get("raw_dips") or dips)
-        raw_note_lists = report.get("raw_dip_notes") or matched_notes
-        pdf.add_page()
-        pdf.set_font("Helvetica", "B", 12)
-        pdf.set_text_color(20, 20, 20)
-        pdf.cell(0, 7, f"{PDF_APPENDIX_TITLE}: {PDF_RAW_DIP_APPENDIX_TITLE}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-        raw_headers = (
-            LABEL_START,
-            LABEL_DURATION,
-            LABEL_LOWEST_O2,
-            seconds_below_critical_label(o2_critical),
-            LABEL_HEART_RATE_AT_LOWEST,
-            LABEL_TIME_TO_RECOVER,
-            LABEL_SLEEP_STATE,
-            LABEL_NEARBY_CARE,
-        )
-        raw_rows = []
-        raw_notes = []
-        raw_assessments = report.get("suspect_assessments") or listed_assessments
-        for index, dip in enumerate(raw_dips):
-            start = format_clock(dip.start_at, tz)
-            if dip.from_backfill:
-                start += "*"
-            assessment = assessment_for_dip(dip, raw_assessments)
-            notes = raw_note_lists[index] if index < len(raw_note_lists) else []
-            raw_rows.append(
-                (
-                    start,
-                    format_stretch_length_label(dip, warn=o2_warn),
-                    f"{dip.lowest_oxygen:.1f}%",
-                    f"{dip.seconds_below_critical}s",
-                    _hr_context(dip),
-                    "-" if dip.recovery_seconds is None else f"{dip.recovery_seconds}s",
-                    _sleep_context(dip),
-                    _nearby_care_text(
-                        start=dip.start_at,
-                        notes=notes,
-                        care_events=care_events,
-                        tz=tz,
-                        assessment_tag="" if assessment is None else assessment.tag,
-                    ),
-                )
-            )
-            raw_notes.append("")
-        _draw_wrapped_table(
-            pdf, raw_headers, raw_rows, PDF_RAW_APPENDIX_WIDTHS, notes=raw_notes
         )
 
     if any(dip.from_backfill for dip in dips):

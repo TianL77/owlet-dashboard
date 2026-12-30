@@ -74,9 +74,10 @@ async def test_pdf_defaults_to_previous_local_day_and_starts_with_pdf_magic(bund
     assert f"owlet-o2-dips-{yesterday.isoformat()}.pdf" in response.headers["content-disposition"]
     text = response.content.decode("latin-1", errors="ignore")
     assert "Individual raw dips" in text
-    assert "Episode summary" in text
+    assert "Episode summary" not in text
     assert "Feed-cycle breakdown" in text
     assert "Sleep-state breakdown" in text
+    assert text.index("Sleep-state breakdown") < text.index("Credible events")
     assert "86.0%" in text or "86%" in text
 
 
@@ -88,7 +89,7 @@ async def test_pdf_explicit_date_and_zero_dip_day(bundle):
     assert "owlet-o2-dips-2026-07-01.pdf" in response.headers["content-disposition"]
     text = response.content.decode("latin-1", errors="ignore")
     assert PDF_ZERO_DIP_MESSAGE in text
-    assert "Episode summary" in text
+    assert "Episode summary" not in text
     assert "estimated 3-hour anchors" in text
     bad = bundle["client"].get(PDF_URL, params={"date": "07-01-2026", "tz": "America/New_York"})
     assert bad.status_code == 400
@@ -234,9 +235,9 @@ async def test_pdf_per_dip_overlay_includes_zero_movement_and_window_bounds(bund
     assert "146" in text
     assert "Sleep state" in text
     assert "Light sleep" in text
-    assert "Episode summary" in text
-    assert "Episodes" in text
-    assert "Appendix: All raw dips" in text
+    assert "Episode summary" not in text
+    assert "Appendix: All raw dips" not in text
+    assert "Dip graphs" in text
 
 
 def test_overlay_label_indexes_cover_short_and_long_dips_including_nadir():

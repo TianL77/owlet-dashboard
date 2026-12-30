@@ -33,6 +33,10 @@ PDF_FEED_WINDOW_SUMMARY_NOTE = (
     "During the feed uses the logged start and end. After-feed rows start when "
     "the feed ends. If only a start was logged, the end is estimated from that start."
 )
+# monitored_seconds counts live, on-sock samples only. Zero means the sock was
+# off, charging, or otherwise not reporting. A window with samples and no time
+# below the warning level still prints the stats line, including 0s below.
+FEED_WINDOW_NO_SOCK_DATA = "No sock data"
 
 
 def _live_samples(
@@ -217,7 +221,7 @@ def build_feed_window_summaries(
 
 def format_feed_window_stats_cell(stats: dict[str, Any] | None, *, warn: int) -> str:
     if not stats or int(stats.get("monitored_seconds") or 0) <= 0:
-        return "No readings"
+        return FEED_WINDOW_NO_SOCK_DATA
     lowest = stats.get("lowest_oxygen")
     lowest_text = "—" if lowest is None else f"{float(lowest):.0f}%"
     movement = stats.get("average_movement")
