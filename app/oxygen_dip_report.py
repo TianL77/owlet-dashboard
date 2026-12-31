@@ -8,7 +8,7 @@ writes O2 rather than the O₂ glyph.
 from __future__ import annotations
 
 import math
-from datetime import UTC, datetime, timedelta, tzinfo
+from datetime import UTC, datetime, tzinfo
 from typing import Any
 
 from fpdf import FPDF
@@ -1658,8 +1658,9 @@ def _draw_unmatched_notes(pdf: _DipReportPDF, report: dict[str, Any], tz: tzinfo
             except ValueError:
                 clock = ""
         text = format_note_text([note])
-        labeled = f"Care note: {text}" if text else "Care note"
-        line = f"{clock}  {labeled}".strip() if clock else labeled
+        if not text:
+            continue
+        line = f"{clock}  {text}".strip() if clock else text
         _draw_note_line(pdf, line)
 
 
@@ -1911,16 +1912,21 @@ def _draw_key_findings_glance(
     pdf.set_font("Helvetica", "B", 8)
     pdf.set_text_color(140, 70, 10)
     pdf.multi_cell(0, 4, suspect_line, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-    pdf.set_text_color(40, 40, 40)
-    pdf.set_font("Helvetica", size=PDF_FINDINGS_FONT_SIZE)
-    for caveat in findings.get("caveats") or []:
-        pdf.multi_cell(
-            0,
-            3.8,
-            _pdf_safe(f"- {caveat}"),
-            new_x=XPos.LMARGIN,
-            new_y=YPos.NEXT,
-        )
+    caveats = list(findings.get("caveats") or [])
+    if caveats:
+        pdf.ln(1.4)
+        pdf.set_font("Helvetica", "B", PDF_FINDINGS_FONT_SIZE)
+        pdf.set_text_color(40, 40, 40)
+        pdf.cell(0, 4, "Coverage notes", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.set_font("Helvetica", size=PDF_FINDINGS_FONT_SIZE)
+        for caveat in caveats:
+            pdf.multi_cell(
+                0,
+                3.8,
+                _pdf_safe(f"- {caveat}"),
+                new_x=XPos.LMARGIN,
+                new_y=YPos.NEXT,
+            )
     pdf.ln(0.6)
     pdf.set_font("Helvetica", "I", 8)
     pdf.set_text_color(70, 70, 70)
@@ -2362,7 +2368,7 @@ def render_oxygen_dip_pdf(
     )
     if report.get("lowest_excluding_suspect_differs"):
         lowest_text += (
-            "; Lowest O2 excluding suspect stretches "
+            "; Lowest O2 excluding suspect readings "
             + format_lowest_o2_value(
                 None
                 if report.get("lowest_oxygen_excluding_suspect") is None
@@ -2422,7 +2428,6 @@ def render_oxygen_dip_pdf(
     readings: list[OwletReading] = report["readings"]
     care_events = report.get("care_events") or []
     matched_notes = report.get("dip_notes") or []
-    unmatched_notes = report.get("unmatched_notes") or []
     listed_assessments = report.get("listed_suspect_assessments") or []
     movement_source = str(report["movement_source"])
     o2_warn = int(report["o2_warn"])
@@ -2493,10 +2498,10 @@ def render_oxygen_dip_pdf(
                     "",
                 )
             )
-        table_rows, table_notes = _interleave_unmatched_notes(
-            prepared, unmatched_notes, tz, len(headers)
-        )
+        table_rows = [row for _stamp, row, _note in prepared]
+        table_notes = [note for _stamp, _row, note in prepared]
         _draw_wrapped_table(pdf, headers, table_rows, PDF_LONG_DIP_WIDTHS, notes=table_notes)
+        _draw_unmatched_notes(pdf, report, tz)
         _draw_executive_summary(
             pdf,
             report,

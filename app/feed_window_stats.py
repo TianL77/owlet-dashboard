@@ -1,7 +1,7 @@
 """Per-feed oxygen and movement summaries for the daily PDF.
 
-Each logged feed is summarised during the feed window and in the 30 and 60
-minutes after the feed ends. When only a start time exists, the after-feed
+Each logged feed is summarised during the feed window, then in the 0-30 and
+30-60 minutes after the feed ends. When only a start time exists, the after-feed
 windows start at that start and the row is labelled estimated.
 """
 
@@ -16,7 +16,7 @@ from app.feed_window import (
     FEED_END_ESTIMATED_LABEL,
     FEED_IN_PROGRESS_LABEL,
     FEED_MOVEMENT_PRESENT_THRESHOLD,
-    FEED_POST_SUMMARY_MINUTES,
+    FEED_POST_SUMMARY_BUCKETS,
     FeedWindow,
     feed_window_end_for_overlap,
     format_feed_window_label,
@@ -28,11 +28,12 @@ from app.oxygen_dips import SECONDS_PER_MINUTE, _as_utc, is_backfill_reading
 from app.quality import is_offline_reading
 
 FEED_SUMMARY_DURING_LABEL = FEED_DURING_BUCKET_LABEL
-FEED_SUMMARY_AFTER_LABEL = "{minutes} min after"
+FEED_SUMMARY_AFTER_LABEL = "{start}-{end} min after"
 PDF_FEED_WINDOW_SUMMARY_TITLE = "Around each feed"
 PDF_FEED_WINDOW_SUMMARY_NOTE = (
-    "During the feed uses the logged start and end. After-feed rows start when "
-    "the feed ends. If only a start was logged, the end is estimated from that start."
+    "During the feed uses the logged start and end. After-feed rows are 0-30 and "
+    "30-60 minutes from the feed end. If only a start was logged, the end is "
+    "estimated from that start."
 )
 # monitored_seconds counts live, on-sock samples only. Zero means the sock was
 # off, charging, or otherwise not reporting. A window with samples and no time
@@ -197,13 +198,15 @@ def build_feed_window_summaries(
         )
         after_rows = []
         anchor = last_window.post_feed_anchor
-        for minutes in FEED_POST_SUMMARY_MINUTES:
+        for start_minutes, end_minutes in FEED_POST_SUMMARY_BUCKETS:
             after_rows.append(
                 _window_stats_for_range(
                     samples,
-                    anchor,
-                    anchor + timedelta(minutes=minutes),
-                    label=FEED_SUMMARY_AFTER_LABEL.format(minutes=minutes),
+                    anchor + timedelta(minutes=start_minutes),
+                    anchor + timedelta(minutes=end_minutes),
+                    label=FEED_SUMMARY_AFTER_LABEL.format(
+                        start=start_minutes, end=end_minutes
+                    ),
                     o2_warn=o2_warn,
                     movement_threshold=movement_threshold,
                 )

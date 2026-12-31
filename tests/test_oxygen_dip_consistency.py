@@ -102,8 +102,8 @@ def test_lowest_o2_and_sleep_seconds_match_across_daily_and_summary():
     )
     assert "80.0%" in daily_text
     assert "80.0%" in summary_text
-    assert "Lowest O2 excluding suspect stretches" in daily_text
-    assert "Lowest O2 excluding suspect stretches" in summary_text
+    assert "Lowest O2 excluding suspect readings" in daily_text
+    assert "Lowest O2 excluding suspect readings" in summary_text
     assert "Coverage" in daily_text
     assert "Monitored time" in daily_text
     assert "Seconds below 86%" in daily_text
@@ -290,7 +290,7 @@ def test_isolated_low_after_reconnect_is_suspect_and_sleep_lowest_matches():
     )
     assert "just after the sock reconnected" in text
     assert "while being handled" in text
-    assert "Lowest O2 excluding suspect stretches" in text
+    assert "Lowest O2 excluding suspect readings" in text
 
 
 def test_nursing_top_up_detail_stays_in_logged_feeds():

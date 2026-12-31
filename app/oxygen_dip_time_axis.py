@@ -69,8 +69,8 @@ def episode_graph_window(
     dip: RawOxygenDip, tz: tzinfo
 ) -> tuple[datetime, datetime, int]:
     """Return a round, fixed-length window centred on the episode with lead-in."""
-    episode_start = _as_utc(dip.start_at)
-    episode_end = _as_utc(dip_close_at(dip))
+    episode_start = min(_as_utc(dip.start_at), _as_utc(dip.lowest_oxygen_at))
+    episode_end = max(_as_utc(dip_close_at(dip)), _as_utc(dip.lowest_oxygen_at))
     required_start = episode_start - timedelta(seconds=EPISODE_GRAPH_LEAD_IN_SECONDS)
     required_end = episode_end + timedelta(seconds=EPISODE_GRAPH_LEAD_OUT_SECONDS)
     required_span = (required_end - required_start).total_seconds()

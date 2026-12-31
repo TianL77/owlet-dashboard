@@ -10,7 +10,13 @@ from app.dip_notes import (
     NOTE_RELATE_BEFORE_SECONDS,
     parse_note_time,
 )
-from app.oxygen_dips import CARE_EVENT_FEED_KIND, RawOxygenDip, _as_utc
+from app.feed_window import feed_overlaps_window, resolve_feed_window
+from app.oxygen_dips import (
+    CARE_EVENT_FEED_KIND,
+    FEED_CYCLE_WINDOW_MINUTES,
+    RawOxygenDip,
+    _as_utc,
+)
 
 OVERNIGHT_NOTE_CONTEXT_KEY = "overnight_context"
 
@@ -58,7 +64,13 @@ def care_events_for_report_day(
     for event in care_events:
         kind = str(event.get("kind") or "")
         if kind == CARE_EVENT_FEED_KIND:
-            kept.append(event)
+            window = resolve_feed_window(event)
+            lookback = start - timedelta(minutes=FEED_CYCLE_WINDOW_MINUTES)
+            if window is not None and (
+                feed_overlaps_window(window, start, end)
+                or lookback <= window.start_at < end
+            ):
+                kept.append(event)
             continue
         moment = _event_time(event)
         if moment is None:

@@ -5,6 +5,11 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
 
+from app.feed_window import (
+    FEED_CONTEXT_LOOKBACK_MINUTES,
+    feed_context_reading_bounds,
+    overlapping_feed_starts,
+)
 from app.models import OwletReading
 from app.oxygen_dip_clusters import (
     CLUSTER_LABEL_PREFIX,
@@ -18,7 +23,8 @@ from app.oxygen_dip_metrics import (
     parse_metric_time,
 )
 from app.oxygen_dips import (
-    CARE_EVENT_FEED_KIND,
+    DAY_CONTEXT_PADDING,
+    FEED_CYCLE_WINDOW_MINUTES,
     _as_utc,
     build_dip_report,
     format_clock,
@@ -120,22 +126,27 @@ def _heat_blocks(
     day_start: datetime,
     tz: tzinfo,
     o2_warn: int,
-) -> list[int]:
+) -> list[int | None]:
     from app.oxygen_dip_summary import _live_monitored_samples
 
-    blocks = [0] * WEEKLY_HEAT_BLOCK_COUNT
+    blocks: list[int | None] = [None] * WEEKLY_HEAT_BLOCK_COUNT
+    monitored = [0] * WEEKLY_HEAT_BLOCK_COUNT
     for reading, span in _live_monitored_samples(readings):
-        oxygen = float(reading.oxygen_saturation)  # type: ignore[arg-type]
-        if oxygen >= o2_warn:
-            continue
         local = _as_utc(reading.recorded_at).astimezone(tz)
         index = min(
             WEEKLY_HEAT_BLOCK_COUNT - 1,
             local.hour // WEEKLY_HEAT_BLOCK_HOURS,
         )
-        blocks[index] += span
+        monitored[index] += span
+        oxygen = float(reading.oxygen_saturation)  # type: ignore[arg-type]
+        if oxygen >= o2_warn:
+            continue
+        blocks[index] = int(blocks[index] or 0) + span
     del day_start
-    return blocks
+    return [
+        None if monitored[index] <= 0 else int(blocks[index] or 0)
+        for index in range(WEEKLY_HEAT_BLOCK_COUNT)
+    ]
 
 
 def build_weekly_report(
@@ -164,24 +175,31 @@ def build_weekly_report(
             window_end = extracted_at.astimezone(day_end.tzinfo)
             partial = True
         day_rows = _day_readings(readings, day_start, window_end)
+        feed_lookback = timedelta(
+            minutes=FEED_CONTEXT_LOOKBACK_MINUTES + FEED_CYCLE_WINDOW_MINUTES
+        )
         day_events = [
             event
             for event in care_events
             if (moment := parse_metric_time(event.get("at"))) is not None
-            and day_start - timedelta(hours=3) <= moment < window_end + timedelta(minutes=5)
+            and day_start - feed_lookback <= moment < window_end + timedelta(minutes=5)
         ]
+        context_start, context_end = feed_context_reading_bounds(
+            day_start=day_start,
+            day_end=window_end,
+            care_events=day_events,
+            pad=DAY_CONTEXT_PADDING,
+            lookahead_minutes=FEED_CYCLE_WINDOW_MINUTES,
+        )
+        day_context_rows = _day_readings(readings, context_start, context_end)
         future = extracted_at is not None and cursor > extracted_at.astimezone(tz).date()
         averaged_only = _averaged_only(day_rows)
         partly_averaged = bool(live_day_readings(day_rows)) and any(
             is_backfill_reading(row) and not is_offline_reading(row) for row in day_rows
         )
         live_from = _first_live_clock(day_rows, tz) if partly_averaged else None
-        feeds_logged = sum(
-            1
-            for event in day_events
-            if str(event.get("kind") or "") == CARE_EVENT_FEED_KIND
-            and (moment := parse_metric_time(event.get("at"))) is not None
-            and day_start <= moment < window_end
+        feeds_logged = len(
+            overlapping_feed_starts(day_events, day_start, window_end)
         )
         if future:
             days.append(
@@ -214,7 +232,7 @@ def build_weekly_report(
             cursor += timedelta(days=1)
             continue
         report = build_dip_report(
-            day_rows,
+            day_context_rows,
             o2_warn=o2_warn,
             o2_critical=o2_critical,
             movement_source=movement_source,
@@ -253,7 +271,8 @@ def build_weekly_report(
                 ),
                 "monitored_hours": round(monitored / SECONDS_PER_HOUR, 2),
                 "coverage_percent": float(metrics.get("coverage_percent") or 0),
-                "coverage_label": metrics.get("coverage_label"),
+                "coverage_label": metrics.get("coverage_label_short")
+                or metrics.get("coverage_label"),
                 "seconds_below_warn": warn_seconds,
                 "seconds_below_critical": critical_seconds,
                 "percent_below_warn": (
