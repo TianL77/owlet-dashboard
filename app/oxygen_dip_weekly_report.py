@@ -185,6 +185,7 @@ def render_weekly_oxygen_pdf(
         )
     pdf.set_x(pdf.l_margin)
     pdf.ln(2)
+    _ensure_space(pdf, 42)
     pdf.set_font("Helvetica", "B", 12)
     pdf.cell(0, 7, "Around each feed, logged days only", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     feed_rows = [
@@ -305,6 +306,8 @@ def _draw_heat_strip(pdf: _DipReportPDF, report: dict[str, Any]) -> None:
     peak = 1
     for day in report.get("days") or []:
         for value in day.get("heat_blocks") or []:
+            if value is None:
+                continue
             peak = max(peak, int(value))
     for day in report.get("days") or []:
         pdf.set_text_color(40, 40, 40)
@@ -317,12 +320,19 @@ def _draw_heat_strip(pdf: _DipReportPDF, report: dict[str, Any]) -> None:
             continue
         y = pdf.get_y()
         x = pdf.l_margin + 24
-        for value in day.get("heat_blocks") or [0] * (24 // WEEKLY_HEAT_BLOCK_HOURS):
-            intensity = int(value) / peak
-            shade = int(245 - 140 * intensity)
-            pdf.set_fill_color(shade, shade, 255)
-            pdf.rect(x, y, WEEKLY_HEAT_CELL_MM, WEEKLY_HEAT_CELL_MM - 1, style="F")
-            pdf.set_xy(x, y)
-            pdf.cell(WEEKLY_HEAT_CELL_MM, WEEKLY_HEAT_CELL_MM - 1, str(int(value)), align="C")
+        heat_blocks = day.get("heat_blocks") or [None] * (24 // WEEKLY_HEAT_BLOCK_HOURS)
+        for value in heat_blocks:
+            if value is None:
+                pdf.set_fill_color(255, 255, 255)
+                pdf.rect(x, y, WEEKLY_HEAT_CELL_MM, WEEKLY_HEAT_CELL_MM - 1, style="F")
+                pdf.set_xy(x, y)
+                pdf.cell(WEEKLY_HEAT_CELL_MM, WEEKLY_HEAT_CELL_MM - 1, "-", align="C")
+            else:
+                intensity = int(value) / peak
+                shade = int(245 - 140 * intensity)
+                pdf.set_fill_color(shade, shade, 255)
+                pdf.rect(x, y, WEEKLY_HEAT_CELL_MM, WEEKLY_HEAT_CELL_MM - 1, style="F")
+                pdf.set_xy(x, y)
+                pdf.cell(WEEKLY_HEAT_CELL_MM, WEEKLY_HEAT_CELL_MM - 1, str(int(value)), align="C")
             x += WEEKLY_HEAT_CELL_MM + 4
         pdf.set_xy(pdf.l_margin, y + WEEKLY_HEAT_CELL_MM)

@@ -34,6 +34,8 @@ SOCK_RECONNECT_SUSPECT_SECONDS = 60
 HANDLING_READING_PAD_SECONDS = NOTE_MATCH_TOLERANCE_SECONDS
 LOWEST_REASON_RECONNECT = "just after the sock reconnected"
 LOWEST_REASON_HANDLING = "while being handled"
+LOWEST_REASON_SUSPECT_STRETCH = "inside a suspect stretch"
+WEEKLY_COVERAGE_AVERAGED_HOURS_DECIMALS = 1
 
 
 def live_day_readings(readings: list[OwletReading]) -> list[OwletReading]:
@@ -60,7 +62,13 @@ def suspect_stretch_windows(
     for dip in live_second_level_dips(dips):
         if _as_utc(dip.start_at).isoformat() not in suspect_keys:
             continue
-        windows.append((_as_utc(dip.start_at), _as_utc(dip_close_at(dip))))
+        start = min(_as_utc(dip.start_at), _as_utc(dip.lowest_oxygen_at))
+        end = max(_as_utc(dip_close_at(dip)), _as_utc(dip.lowest_oxygen_at))
+        windows.append((start, end))
+        for member in getattr(dip, "member_dips", None) or []:
+            member_start = min(_as_utc(member.start_at), _as_utc(member.lowest_oxygen_at))
+            member_end = max(_as_utc(dip_close_at(member)), _as_utc(member.lowest_oxygen_at))
+            windows.append((member_start, member_end))
     return windows
 
 
@@ -116,6 +124,7 @@ def lowest_reading_reasons(
     *,
     readings: list[OwletReading],
     care_events: list[dict[str, Any]] | None = None,
+    suspect_windows: list[tuple[datetime, datetime]] | None = None,
 ) -> list[str]:
     if recorded_at is None:
         return []
@@ -125,6 +134,8 @@ def lowest_reading_reasons(
         reasons.append(LOWEST_REASON_RECONNECT)
     if any(start <= stamp <= end for start, end in handling_suspect_windows(care_events)):
         reasons.append(LOWEST_REASON_HANDLING)
+    if any(start <= stamp <= end for start, end in (suspect_windows or [])):
+        reasons.append(LOWEST_REASON_SUSPECT_STRETCH)
     return reasons
 
 
@@ -161,6 +172,19 @@ def format_coverage_value(
     return (
         f"{live_percent:.{COVERAGE_PERCENT_DECIMALS}f}% live, "
         f"plus {hours:.{AVERAGED_HOURS_DECIMALS}f} h averaged"
+    )
+
+
+def format_coverage_value_short(
+    live_percent: float,
+    averaged_seconds: int,
+) -> str:
+    if averaged_seconds <= 0:
+        return f"{live_percent:.{COVERAGE_PERCENT_DECIMALS}f}%"
+    hours = round(averaged_seconds / SECONDS_PER_HOUR, WEEKLY_COVERAGE_AVERAGED_HOURS_DECIMALS)
+    return (
+        f"{live_percent:.{COVERAGE_PERCENT_DECIMALS}f}%"
+        f"+{hours:.{WEEKLY_COVERAGE_AVERAGED_HOURS_DECIMALS}f}h"
     )
 
 
@@ -261,12 +285,16 @@ def build_day_oxygen_metrics(
         suspect_keys=suspect_keys,
         care_events=care_events,
     )
+    stretch_windows = suspect_stretch_windows(dips, suspect_keys)
     lowest, lowest_at = lowest_oxygen_reading(readings)
     excluding_lowest, excluding_at = lowest_oxygen_reading(
         readings, exclude_windows=windows
     )
     reasons = lowest_reading_reasons(
-        lowest_at, readings=readings, care_events=care_events
+        lowest_at,
+        readings=readings,
+        care_events=care_events,
+        suspect_windows=stretch_windows,
     )
     averaged_seconds = averaged_coverage_seconds(readings)
     recorded = reading_threshold_seconds(
@@ -296,6 +324,10 @@ def build_day_oxygen_metrics(
         "averaged_seconds": averaged_seconds,
         "coverage_percent": coverage_percent(monitored_seconds, window_seconds),
         "coverage_label": format_coverage_value(
+            coverage_percent(monitored_seconds, window_seconds),
+            averaged_seconds,
+        ),
+        "coverage_label_short": format_coverage_value_short(
             coverage_percent(monitored_seconds, window_seconds),
             averaged_seconds,
         ),

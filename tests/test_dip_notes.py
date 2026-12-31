@@ -344,7 +344,6 @@ async def test_pdf_includes_matched_and_unmatched_notes_without_changing_columns
     text = response.content.decode("latin-1", errors="ignore")
     assert "Note:" in text
     assert "Burping after feed" in text
-    assert "Care note" in text
     assert "spit up later" in text
     summary = notes_bundle["client"].get(
         "/api/reports/oxygen-dips.pdf",

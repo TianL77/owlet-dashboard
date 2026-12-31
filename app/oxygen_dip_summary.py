@@ -539,6 +539,7 @@ def build_executive_summary(
     day_end: datetime | None,
     movement_source: str,
     suspect_keys: set[str] | None = None,
+    feed_readings: list[OwletReading] | None = None,
 ) -> dict[str, Any]:
     del listed_dips, movement_source
     windows, source = resolve_feed_windows(
@@ -580,6 +581,24 @@ def build_executive_summary(
         suspect_keys=keys,
         suspect_windows=suspect_windows,
     )
+    feed_sample_readings = readings if feed_readings is None else feed_readings
+    feed_events = care_events
+    if day_start is not None and day_end is not None:
+        from app.feed_window import feed_overlaps_window, resolve_feed_window
+
+        lookback = _as_utc(day_start) - timedelta(minutes=FEED_CYCLE_WINDOW_MINUTES)
+        feed_events = []
+        for event in care_events:
+            if str(event.get("kind") or "") != CARE_EVENT_FEED_KIND:
+                feed_events.append(event)
+                continue
+            window = resolve_feed_window(event)
+            if window is None:
+                continue
+            if feed_overlaps_window(window, _as_utc(day_start), _as_utc(day_end)) or (
+                lookback <= window.start_at < _as_utc(day_end)
+            ):
+                feed_events.append(event)
     return {
         "episode_summary": build_episode_summary(dips),
         "episode_summary_excluding_suspect": build_episode_summary(dips, suspect_keys=keys),
@@ -587,20 +606,20 @@ def build_executive_summary(
         "feed_anchors": [_as_utc(moment).isoformat() for moment in anchors],
         "feed_end_estimated_count": estimated_end_count,
         "feed_window_summaries": build_feed_window_summaries(
-            readings=readings,
-            care_events=care_events,
+            readings=feed_sample_readings,
+            care_events=feed_events,
             o2_warn=o2_warn,
             tz=tz,
         ),
         "feed_cycle": build_feed_cycle_breakdown(
-            readings=readings,
+            readings=feed_sample_readings,
             dips=dips,
             feed_windows=windows,
             o2_warn=o2_warn,
             o2_critical=o2_critical,
         ),
         "feed_cycle_excluding_suspect": build_feed_cycle_breakdown(
-            readings=readings,
+            readings=feed_sample_readings,
             dips=dips,
             feed_windows=windows,
             o2_warn=o2_warn,

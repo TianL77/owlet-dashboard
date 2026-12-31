@@ -20,6 +20,8 @@ FEED_DURATION_MIN_MINUTES = 0.1
 FEED_DURATION_MAX_MINUTES = 180
 FEED_IN_PROGRESS_MAX_MINUTES = FEED_DURATION_MAX_MINUTES
 FEED_POST_SUMMARY_MINUTES = (30, 60)
+FEED_POST_SUMMARY_BUCKETS = ((0, 30), (30, 60))
+FEED_CONTEXT_LOOKBACK_MINUTES = FEED_DURATION_MAX_MINUTES
 FEED_MOVEMENT_PRESENT_THRESHOLD = 10
 FEED_DURING_BUCKET_LABEL = "During feed"
 FEED_IN_PROGRESS_LABEL = "in progress"
@@ -299,6 +301,57 @@ def logged_feed_windows(
     return windows
 
 
+def feed_window_close_at(window: FeedWindow) -> datetime:
+    if window.end_at is not None:
+        return window.end_at
+    return window.post_feed_anchor
+
+
+def feed_overlaps_window(
+    window: FeedWindow,
+    range_start: datetime,
+    range_end: datetime,
+) -> bool:
+    start = window.start_at
+    end = feed_window_close_at(window)
+    return start < range_end and end > range_start
+
+
+def overlapping_feed_starts(
+    care_events: list[dict[str, Any]],
+    range_start: datetime,
+    range_end: datetime,
+    *,
+    now: datetime | None = None,
+) -> list[datetime]:
+    starts: list[datetime] = []
+    for window in logged_feed_windows(care_events, now=now):
+        if feed_overlaps_window(window, range_start, range_end):
+            starts.append(window.start_at)
+    return starts
+
+
+def feed_context_reading_bounds(
+    *,
+    day_start: datetime,
+    day_end: datetime,
+    care_events: list[dict[str, Any]],
+    pad: timedelta,
+    lookahead_minutes: int,
+    now: datetime | None = None,
+) -> tuple[datetime, datetime]:
+    """Reading span that covers the day plus feed windows that cross midnight."""
+    query_start = day_start - pad
+    query_end = day_end + pad
+    lookahead = timedelta(minutes=lookahead_minutes)
+    for window in logged_feed_windows(care_events, now=now):
+        if not feed_overlaps_window(window, day_start, day_end):
+            continue
+        query_start = min(query_start, window.start_at)
+        query_end = max(query_end, window.post_feed_anchor + lookahead)
+    return query_start, query_end
+
+
 def feed_window_js_payload() -> dict[str, Any]:
     return {
         "endsAtColumn": CARE_EVENT_ENDS_AT_COLUMN,
@@ -307,6 +360,7 @@ def feed_window_js_payload() -> dict[str, Any]:
         "durationMaxMinutes": FEED_DURATION_MAX_MINUTES,
         "inProgressMaxMinutes": FEED_IN_PROGRESS_MAX_MINUTES,
         "postSummaryMinutes": list(FEED_POST_SUMMARY_MINUTES),
+        "postSummaryBuckets": [list(bucket) for bucket in FEED_POST_SUMMARY_BUCKETS],
         "movementPresentThreshold": FEED_MOVEMENT_PRESENT_THRESHOLD,
         "duringBucketLabel": FEED_DURING_BUCKET_LABEL,
         "inProgressLabel": FEED_IN_PROGRESS_LABEL,

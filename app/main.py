@@ -62,6 +62,8 @@ from app.feed_units import (
     parse_thickener_name,
 )
 from app.feed_window import (
+    FEED_CONTEXT_LOOKBACK_MINUTES,
+    feed_context_reading_bounds,
     normalize_feed_write,
     parse_feed_duration_min,
     parse_feed_time,
@@ -1539,27 +1541,36 @@ def create_app(
         day_start, day_end = local_day_bounds(report_day, tz)
         partial_day = report_day == today
         window_end = extracted_at.astimezone(day_end.tzinfo) if partial_day else day_end
-        query_end = (
-            window_end + EXTRACTION_END_SLACK
-            if partial_day
-            else day_end + DAY_CONTEXT_PADDING
+        report_day_end = window_end + EXTRACTION_END_SLACK if partial_day else day_end
+        feed_lookback = timedelta(
+            minutes=FEED_CONTEXT_LOOKBACK_MINUTES + FEED_CYCLE_WINDOW_MINUTES
         )
+        care_events = await store.get_care_events(
+            hours=None,
+            limit=2000,
+            account_ids=ids,
+            start=day_start - feed_lookback,
+            end=report_day_end
+            + timedelta(minutes=FEED_CYCLE_WINDOW_MINUTES)
+            + timedelta(seconds=NOTE_MATCH_TOLERANCE_SECONDS),
+        )
+        query_start, query_end = feed_context_reading_bounds(
+            day_start=day_start,
+            day_end=report_day_end,
+            care_events=care_events,
+            pad=DAY_CONTEXT_PADDING,
+            lookahead_minutes=FEED_CYCLE_WINDOW_MINUTES,
+        )
+        if partial_day:
+            query_end = min(query_end, window_end + EXTRACTION_END_SLACK)
         o2_warn, o2_critical = resolve_o2_thresholds(prefs)
         rows = await store.get_analysis_readings(
             hours=None,
             limit=100_000,
             device_serial=device,
             account_ids=ids,
-            start=day_start - DAY_CONTEXT_PADDING,
+            start=query_start,
             end=query_end,
-        )
-        report_day_end = window_end + EXTRACTION_END_SLACK if partial_day else day_end
-        care_events = await store.get_care_events(
-            hours=None,
-            limit=2000,
-            account_ids=ids,
-            start=day_start - timedelta(minutes=FEED_CYCLE_WINDOW_MINUTES),
-            end=report_day_end + timedelta(seconds=NOTE_MATCH_TOLERANCE_SECONDS),
         )
         report = build_dip_report(
             rows,
@@ -1670,20 +1681,32 @@ def create_app(
         if end_day == extracted_at.date():
             range_end = extracted_at.astimezone(range_end.tzinfo)
         o2_warn, o2_critical = resolve_o2_thresholds(prefs)
-        rows = await store.get_analysis_readings(
-            hours=None,
-            limit=200_000,
-            device_serial=device,
-            account_ids=ids,
-            start=range_start - DAY_CONTEXT_PADDING,
-            end=range_end + DAY_CONTEXT_PADDING,
+        feed_lookback = timedelta(
+            minutes=FEED_CONTEXT_LOOKBACK_MINUTES + FEED_CYCLE_WINDOW_MINUTES
         )
         care_events = await store.get_care_events(
             hours=None,
             limit=4000,
             account_ids=ids,
-            start=range_start - timedelta(minutes=FEED_CYCLE_WINDOW_MINUTES),
-            end=range_end + timedelta(seconds=NOTE_MATCH_TOLERANCE_SECONDS),
+            start=range_start - feed_lookback,
+            end=range_end
+            + timedelta(minutes=FEED_CYCLE_WINDOW_MINUTES)
+            + timedelta(seconds=NOTE_MATCH_TOLERANCE_SECONDS),
+        )
+        query_start, query_end = feed_context_reading_bounds(
+            day_start=range_start,
+            day_end=range_end,
+            care_events=care_events,
+            pad=DAY_CONTEXT_PADDING,
+            lookahead_minutes=FEED_CYCLE_WINDOW_MINUTES,
+        )
+        rows = await store.get_analysis_readings(
+            hours=None,
+            limit=200_000,
+            device_serial=device,
+            account_ids=ids,
+            start=query_start,
+            end=query_end,
         )
         from app.oxygen_dip_weekly import build_weekly_report
 

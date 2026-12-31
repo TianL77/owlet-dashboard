@@ -8,7 +8,7 @@ from __future__ import annotations
 
 LABEL_MINUTES_MONITORED = "Minutes monitored"
 LABEL_LOWEST_O2 = "Lowest O2"
-LABEL_LOWEST_O2_EXCLUDING_SUSPECT = "Lowest O2 excluding suspect stretches"
+LABEL_LOWEST_O2_EXCLUDING_SUSPECT = "Lowest O2 excluding suspect readings"
 LABEL_MONITORED_TIME = "Monitored time"
 LABEL_COVERAGE = "Coverage"
 LABEL_LAST_FEED_FROM_END = (

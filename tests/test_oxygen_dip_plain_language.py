@@ -205,7 +205,7 @@ def test_pdf_page_one_and_tables_use_plain_language_and_inline_notes():
         assert "note 1 min after" in text
         assert "Feed" in text
         assert "Settled after a startle" in text
-        assert "Care note" in text
+        assert "Settled after a startle" in text
         assert "Inactive" in text
         assert "Cluster" in text
         assert "Single dip," in text

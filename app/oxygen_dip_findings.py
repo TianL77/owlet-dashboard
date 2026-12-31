@@ -11,6 +11,11 @@ from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
 from app.dip_notes import format_feed_before_label, format_related_note
+from app.feed_window import FEED_DURING_BUCKET_LABEL, overlapping_feed_starts
+from app.oxygen_dip_clusters import (
+    format_stretch_length_label,
+    stretch_ranking_key,
+)
 from app.oxygen_dip_flags import (
     SUSPECT_REASON_FLAT_MOTION,
     SUSPECT_REASON_FROZEN,
@@ -21,11 +26,6 @@ from app.oxygen_dip_flags import (
     assessment_for_dip,
     dip_is_suspect,
     suspect_start_keys,
-)
-from app.feed_window import FEED_DURING_BUCKET_LABEL
-from app.oxygen_dip_clusters import (
-    format_stretch_length_label,
-    stretch_ranking_key,
 )
 from app.oxygen_dip_labels import (
     GLOSSARY_CLUSTER_MEANING,
@@ -65,6 +65,8 @@ FINDINGS_GLANCE_MAX_CREDIBLE_EVENTS = 8
 FINDINGS_CREDIBLE_OVERFLOW = "+{remaining} more credible dips"
 FINDINGS_FEW_FEEDS_COUNT = 3
 FINDINGS_PARTIAL_FEED_COVERAGE_FRACTION = 0.50
+FINDINGS_MIN_FEED_BUCKET_MONITORED_MINUTES = 15
+FINDINGS_POST_FEED_RATE_BASIS = "as recorded"
 FINDINGS_CLUSTER_RATIO = 1.25
 SLEEP_STATE_DEEP_CODE = "15"
 FINDINGS_DISCLAIMER = (
@@ -359,16 +361,9 @@ def _feeds_in_window(
     day_start: datetime | None,
     day_end: datetime | None,
 ) -> list[datetime]:
-    feeds = logged_feed_times(care_events)
-    if day_start is None:
-        return feeds
-    window_start = _as_utc(day_start)
-    window_end = None if day_end is None else _as_utc(day_end)
-    return [
-        feed
-        for feed in feeds
-        if feed >= window_start and (window_end is None or feed < window_end)
-    ]
+    if day_start is None or day_end is None:
+        return logged_feed_times(care_events)
+    return overlapping_feed_starts(care_events, _as_utc(day_start), _as_utc(day_end))
 
 
 def _feed_coverage_partial(
@@ -383,7 +378,9 @@ def _feed_coverage_partial(
         return True
     if day_start is not None and feeds_in_day:
         first_feed = min(feeds_in_day)
-        if first_feed - _as_utc(day_start) >= timedelta(hours=FEED_CYCLE_WINDOW_MINUTES // 60):
+        if first_feed >= _as_utc(day_start) and first_feed - _as_utc(day_start) >= timedelta(
+            hours=FEED_CYCLE_WINDOW_MINUTES // 60
+        ):
             return True
     return False
 
@@ -398,7 +395,8 @@ def _top_post_feed_bucket(
             float(bucket.get("monitored_minutes") or 0),
         )
         for bucket in feed_cycle
-        if float(bucket.get("monitored_minutes") or 0) > 0
+        if float(bucket.get("monitored_minutes") or 0)
+        >= FINDINGS_MIN_FEED_BUCKET_MONITORED_MINUTES
         and str(bucket.get("label") or "") != FEED_DURING_BUCKET_LABEL
     ]
     if not bucket_rates:
@@ -481,7 +479,8 @@ def _feed_pattern_sentence(
     if top is not None:
         sentences.append(
             f"Among covered post-feed windows, low-oxygen time was highest "
-            f"{top[0]} after a feed ({top[1]:.0f} seconds per monitored hour)."
+            f"{top[0]} after a feed ({top[1]:.0f} seconds per monitored hour, "
+            f"{FINDINGS_POST_FEED_RATE_BASIS})."
         )
     return sentences
 
@@ -523,7 +522,9 @@ def _coverage_caveat_flags(
         terse.append("No logged feeds")
     elif day_start is not None and feeds_in_day:
         first = min(feeds_in_day)
-        if first - _as_utc(day_start) >= timedelta(hours=FEED_CYCLE_WINDOW_MINUTES // 60):
+        if first >= _as_utc(day_start) and first - _as_utc(day_start) >= timedelta(
+            hours=FEED_CYCLE_WINDOW_MINUTES // 60
+        ):
             short_clock = first.astimezone(tz).strftime("%H:%M")
             terse.append(f"Feeds logged from {short_clock} only")
             detail.append(
@@ -683,7 +684,8 @@ def _glance_metrics(
                 "label": "Post-feed low O2",
                 "value": (
                     f"{top[0]} ({top[1]:.0f} seconds below "
-                    f"{int(report.get('o2_warn') or 90)}% per hour); {coverage}"
+                    f"{int(report.get('o2_warn') or 90)}% per hour, "
+                    f"{FINDINGS_POST_FEED_RATE_BASIS}); {coverage}"
                 ),
             }
         )
@@ -889,7 +891,7 @@ def _detail_sentences(
             listed=listed,
             assessments=listed_assessments,
             care_events=report.get("care_events") or [],
-            feed_cycle=summary.get("feed_cycle_excluding_suspect") or summary.get("feed_cycle") or [],
+            feed_cycle=summary.get("feed_cycle") or [],
             feed_source=str(summary.get("feed_anchor_source") or ""),
             monitored_seconds=int(summary.get("monitored_seconds") or 0),
             tz=tz,
@@ -937,7 +939,7 @@ def build_key_findings(
     notes = report.get("dip_notes") or []
     feeds = logged_feed_times(report.get("care_events") or [])
     feed_source = str(summary.get("feed_anchor_source") or "")
-    feed_cycle = summary.get("feed_cycle_excluding_suspect") or summary.get("feed_cycle") or []
+    feed_cycle = summary.get("feed_cycle") or []
     monitored_seconds = int(summary.get("monitored_seconds") or 0)
     feeds_in_day = _feeds_in_window(report.get("care_events") or [], day_start, day_end)
     caveats, coverage_detail = _coverage_caveat_flags(
