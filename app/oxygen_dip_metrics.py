@@ -35,7 +35,8 @@ HANDLING_READING_PAD_SECONDS = NOTE_MATCH_TOLERANCE_SECONDS
 LOWEST_REASON_RECONNECT = "just after the sock reconnected"
 LOWEST_REASON_HANDLING = "while being handled"
 LOWEST_REASON_SUSPECT_STRETCH = "inside a suspect stretch"
-WEEKLY_COVERAGE_AVERAGED_HOURS_DECIMALS = 1
+WEEKLY_COVERAGE_PERCENT_DECIMALS = 0
+WEEKLY_COVERAGE_AVERAGED_HOURS_DECIMALS = 0
 
 
 def live_day_readings(readings: list[OwletReading]) -> list[OwletReading]:
@@ -180,11 +181,11 @@ def format_coverage_value_short(
     averaged_seconds: int,
 ) -> str:
     if averaged_seconds <= 0:
-        return f"{live_percent:.{COVERAGE_PERCENT_DECIMALS}f}%"
+        return f"{live_percent:.{WEEKLY_COVERAGE_PERCENT_DECIMALS}f}%"
     hours = round(averaged_seconds / SECONDS_PER_HOUR, WEEKLY_COVERAGE_AVERAGED_HOURS_DECIMALS)
     return (
-        f"{live_percent:.{COVERAGE_PERCENT_DECIMALS}f}%"
-        f"+{hours:.{WEEKLY_COVERAGE_AVERAGED_HOURS_DECIMALS}f}h"
+        f"{live_percent:.{WEEKLY_COVERAGE_PERCENT_DECIMALS}f}% live "
+        f"+{hours:.{WEEKLY_COVERAGE_AVERAGED_HOURS_DECIMALS}f}h avg"
     )
 
 
@@ -269,6 +270,19 @@ def lowest_o2_differs(
     )
 
 
+def lowest_excluding_suspect_should_show(
+    *,
+    lowest: float | None,
+    excluding: float | None,
+    reasons: list[str] | None,
+) -> bool:
+    if excluding is None:
+        return False
+    if reasons:
+        return True
+    return lowest_o2_differs(lowest, excluding)
+
+
 def build_day_oxygen_metrics(
     *,
     readings: list[OwletReading],
@@ -314,7 +328,11 @@ def build_day_oxygen_metrics(
         "lowest_oxygen_at_excluding_suspect": (
             None if excluding_at is None else excluding_at.isoformat()
         ),
-        "lowest_excluding_suspect_differs": lowest_o2_differs(lowest, excluding_lowest),
+        "lowest_excluding_suspect_differs": lowest_excluding_suspect_should_show(
+            lowest=lowest,
+            excluding=excluding_lowest,
+            reasons=reasons,
+        ),
         "lowest_oxygen_reasons": reasons,
         "suspect_windows": [
             (start.isoformat(), end.isoformat()) for start, end in windows

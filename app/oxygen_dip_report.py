@@ -2444,18 +2444,15 @@ def render_oxygen_dip_pdf(
             else PDF_ZERO_SUMMARY_DIP_MESSAGE
         )
         pdf.multi_cell(0, 6, empty_message)
-        if not summary_report:
-            _draw_unmatched_notes(pdf, report, tz)
-            _draw_executive_summary(
-                pdf,
-                report,
-                tz,
-                day_iso=day_iso,
-                window_start=window_start,
-                window_end=window_end,
-            )
-        else:
-            _draw_unmatched_notes(pdf, report, tz)
+        _draw_unmatched_notes(pdf, report, tz)
+        _draw_executive_summary(
+            pdf,
+            report,
+            tz,
+            day_iso=day_iso,
+            window_start=window_start,
+            window_end=window_end,
+        )
         return bytes(pdf.output())
 
     if summary_report:

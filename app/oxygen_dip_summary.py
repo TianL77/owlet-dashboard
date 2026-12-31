@@ -612,14 +612,14 @@ def build_executive_summary(
             tz=tz,
         ),
         "feed_cycle": build_feed_cycle_breakdown(
-            readings=feed_sample_readings,
+            readings=readings,
             dips=dips,
             feed_windows=windows,
             o2_warn=o2_warn,
             o2_critical=o2_critical,
         ),
         "feed_cycle_excluding_suspect": build_feed_cycle_breakdown(
-            readings=feed_sample_readings,
+            readings=readings,
             dips=dips,
             feed_windows=windows,
             o2_warn=o2_warn,
