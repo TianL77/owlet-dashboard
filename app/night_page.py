@@ -212,9 +212,11 @@ NIGHT_SCRIPTS = """<script>
           minO2 = row.min_oxygen_saturation; minO2At = new Date(row.bucket_start);
         }
       });
+      const suspects = buckets.filter(row => row.suspect_oxygen_saturation != null).map(row => row.suspect_oxygen_saturation);
+      const suspectO2 = suspects.length ? Math.min(...suspects) : null;
       return { sleep, deep, awake,
         avgO2: o2n ? o2sum / o2n : null, avgHr: hrN ? hrSum / hrN : null,
-        minO2, minO2At, coveredSec: (o2n + 0) * BUCKET_SEC };
+        minO2, minO2At, suspectO2, coveredSec: (o2n + 0) * BUCKET_SEC };
     }
 
     function measurementQuality(buckets) {
@@ -255,21 +257,29 @@ NIGHT_SCRIPTS = """<script>
       const dips = [];
       let current = null;
       buckets.forEach(row => {
-        const low = row.min_oxygen_saturation != null && row.min_oxygen_saturation < O2.warn;
+        const recorded = row.suspect_oxygen_saturation != null ? row.suspect_oxygen_saturation : row.min_oxygen_saturation;
+        const low = recorded != null && recorded < O2.warn;
         if (low) {
           const lowSec = row.low_oxygen_seconds != null ? row.low_oxygen_seconds : BUCKET_SEC;
           if (!current) {
-            current = { start: new Date(row.bucket_start), min: row.min_oxygen_saturation,
-                        minAt: new Date(row.bucket_start), lowSec: 0 };
-          } else if (row.min_oxygen_saturation < current.min) {
-            current.min = row.min_oxygen_saturation;
-            current.minAt = new Date(row.bucket_start);
+            current = { start: new Date(row.bucket_start), end: new Date(row.bucket_start), min: recorded, minAt: new Date(row.bucket_start), lowSec: 0,
+                        clean: row.min_oxygen_saturation, changed: row.suspect_oxygen_saturation != null };
+          } else {
+            if (recorded < current.min) { current.min = recorded; current.minAt = new Date(row.bucket_start); }
+            if (row.min_oxygen_saturation != null && (current.clean == null || row.min_oxygen_saturation < current.clean)) current.clean = row.min_oxygen_saturation;
+            if (row.suspect_oxygen_saturation != null) current.changed = true;
           }
           current.lowSec += lowSec;
           current.end = new Date(new Date(row.bucket_start).getTime() + BUCKET_SEC * 1000);
         } else if (current) { dips.push(current); current = null; }
       });
       if (current) dips.push(current);
+      dips.forEach(d => {
+        if (d.changed && (d.clean == null || d.clean > d.min)) {
+          d.suspect = d.min;
+          d.min = d.clean == null ? null : d.clean;
+        }
+      });
       return dips;
     }
     function dipDepthText(dip) {
@@ -289,8 +299,13 @@ NIGHT_SCRIPTS = """<script>
         (stats.deep ? ` (${fmtDur(stats.deep)} deep)` : '');
       let mood;
       if (!dips.length) mood = 'a smooth night — oxygen held steady the whole way';
-      else if (dips.length === 1) mood = `one brief dip to <b>${Math.round(dips[0].min)}%</b> around ${fmtClock(dips[0].start)}, otherwise steady`;
-      else mood = `<b>${dips.length}</b> dips below ${O2.warn}%, the lowest at <b>${Math.round(Math.min(...dips.map(d => d.min)))}%</b>`;
+      else if (dips.length === 1) mood = dips[0].suspect != null ? `one brief dip around ${fmtClock(dips[0].start)} (${dips[0].min == null ? '' : Math.round(dips[0].min) + '%; '}${Math.round(dips[0].suspect)}% suspect), otherwise steady` : `one brief dip to <b>${Math.round(dips[0].min)}%</b> around ${fmtClock(dips[0].start)}, otherwise steady`;
+      else {
+        const credibleDips = dips.filter(d => d.min != null);
+        mood = credibleDips.length
+          ? `<b>${dips.length}</b> dips below ${O2.warn}%, the lowest at <b>${Math.round(Math.min(...credibleDips.map(d => d.min)))}%</b>`
+          : `<b>${dips.length}</b> dips below ${O2.warn}%, all with suspect readings`;
+      }
       const capName = name.charAt(0) === '<' ? name.replace(/<b>(.)/, (m, c) => '<b>' + c.toUpperCase()) : name;
       const opener = inProgress ? `So far tonight, ${name} has logged` : `${capName} logged`;
       return `${opener} ${sleepText}, with ${mood}.`;
@@ -429,8 +444,8 @@ NIGHT_SCRIPTS = """<script>
     }
 
     function renderStats(stats, dips) {
-      const minO2Text = stats.minO2 != null
-        ? `<b>${Math.round(stats.minO2)}%</b><span>lowest O₂</span><span class="sub">${stats.minO2At ? 'at ' + fmtClock(stats.minO2At) : ''}</span>` : `<b>—</b><span>lowest O₂</span>`;
+      const minO2Text = (stats.minO2 != null
+        ? `<b>${Math.round(stats.minO2)}%</b><span>lowest O₂</span><span class="sub">${stats.minO2At ? 'at ' + fmtClock(stats.minO2At) : ''}</span>` : `<b>—</b><span>lowest O₂</span>`) + (stats.suspectO2 != null && (stats.minO2 == null || stats.suspectO2 < stats.minO2) ? '<span class="sub">' + Math.round(stats.suspectO2) + '% suspect (excluded)</span>' : '');
       return `<div class="stats">
         <div class="stat card"><b>${fmtDur(stats.sleep)}</b><span>total sleep</span>
           <span class="sub">${fmtDur(stats.deep)} deep · ${fmtDur(stats.awake)} awake</span></div>
@@ -457,7 +472,7 @@ NIGHT_SCRIPTS = """<script>
       const items = dips.map((dip, index) => {
         // center on the run's lowest bucket — the focus modal marks this moment
         const focus = new Date(dip.minAt.getTime() + BUCKET_SEC * 500).toISOString();
-        const label = encodeURIComponent(`Dip to ${Math.round(dip.min)}%`);
+        const label = encodeURIComponent((dip.suspect != null ? 'Dip to ' + Math.round(dip.suspect) + '% (suspect)' : 'Dip to ' + Math.round(dip.min) + '%'));
         const inspectHref = (window.owletShareHref || (href => href))(`/data?focus=${encodeURIComponent(focus)}&span=45&label=${label}`);
         const notes = assigned.attached[index] || [];
         const prefix = 'night-dip-' + index;
@@ -467,7 +482,7 @@ NIGHT_SCRIPTS = """<script>
         <a href="${inspectHref}" title="Open the raw trace around this dip" style="text-decoration:none;color:inherit">
         <time>${fmtClock(dip.start)}</time>
         <span>${dipDepthText(dip)}</span>
-        <span class="depth">↓ ${Math.round(dip.min)}% →</span></a>
+        <span class="depth">↓ ${dip.min == null ? '—' : Math.round(dip.min) + '%'}${dip.suspect != null ? ' (' + Math.round(dip.suspect) + '% suspect)' : ''} →</span></a>
         ${noteHtml}</div>`;
       }).join('');
       const win = nightWindow(nightOffset);

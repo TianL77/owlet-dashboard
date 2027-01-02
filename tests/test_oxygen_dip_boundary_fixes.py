@@ -219,7 +219,7 @@ def test_suspect_dip_lowest_shows_excluding_suspect_reading():
     text = render_oxygen_dip_pdf(report, day_iso="2026-12-30", tz=TZ).decode(
         "latin-1", errors="ignore"
     )
-    assert "Lowest O2 excluding suspect readings" in text
+    assert "Suspect recorded reading" in text
     assert "inside a suspect stretch" in text
 
 
@@ -393,9 +393,9 @@ def test_suspect_lowest_shows_same_percent_credible_low():
     text = render_oxygen_dip_pdf(report, day_iso="2026-12-30", tz=TZ).decode(
         "latin-1", errors="ignore"
     )
-    assert "Lowest O2 excluding suspect readings" in text
+    assert "Suspect recorded reading" in text
     glance = report["key_findings"]["glance"]["metrics"]
-    assert any(item["label"] == "Lowest O2 excluding suspect readings" for item in glance)
+    assert any(item["label"] == "Suspect recorded reading (excluded)" for item in glance)
     weekly = build_weekly_report(
         readings=rows,
         care_events=[],
@@ -410,7 +410,7 @@ def test_suspect_lowest_shows_same_percent_credible_low():
     weekly_day = next(day for day in weekly["days"] if day["date"] == "2026-12-30")
     assert weekly_day["lowest_excluding_suspect_differs"]
     weekly_text = render_weekly_oxygen_pdf(weekly, tz=TZ).decode("latin-1", errors="ignore")
-    assert "excl." in weekly_text
+    assert "suspect" in weekly_text and "85.0%" in weekly_text
 
 
 def test_summary_without_long_dips_keeps_feed_cycle_breakdown():

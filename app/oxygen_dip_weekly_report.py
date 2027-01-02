@@ -124,7 +124,10 @@ def render_weekly_oxygen_pdf(
             day_label += f" {PARTLY_AVERAGED_LABEL} (live from {day['live_from']})"
         lowest_text = str(day.get("lowest_label") or "-")
         if day.get("lowest_excluding_suspect_differs"):
-            lowest_text += f"; excl. {day.get('lowest_excluding_label') or '-'}"
+            lowest_text = (
+                f"{day.get('lowest_excluding_label') or '-'}; "
+                f"suspect recorded reading {lowest_text}"
+            )
         rows.append(
             (
                 day_label,
@@ -283,6 +286,11 @@ def _draw_trend_chart(pdf: _DipReportPDF, report: dict[str, Any]) -> None:
         pdf.rect(pdf.l_margin + 24, y + 0.6, max(width, 0.4), WEEKLY_BAR_HEIGHT_MM, style="F")
         lowest = day.get("lowest_oxygen")
         lowest_text = "-" if lowest is None else f"lowest {float(lowest):.1f}%"
+        if day.get("lowest_excluding_suspect_differs") and day.get("lowest_oxygen_excluding_suspect") is not None:
+            lowest_text = (
+                f"lowest {float(day['lowest_oxygen_excluding_suspect']):.1f}%"
+                f" ({float(lowest):.1f}% suspect)"
+            )
         pdf.set_xy(pdf.l_margin + 24 + WEEKLY_BAR_MAX_WIDTH_MM + 2, y)
         pdf.cell(0, WEEKLY_BAR_HEIGHT_MM + 1.2, f"{rate:.1f}/h  {lowest_text}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 

@@ -198,7 +198,13 @@ def test_handling_rule_flags_nappy_note_and_keeps_unrelated_notes_clear():
     assert quiet is None
     assert feeding is None
     assert bottle is None
-    assert power is None
+    assert power is not None
+    assert power.reason == "parent note says the reading may be distorted"
+    power_only = flag_handling_overlap(
+        dip,
+        [{"kind": "Dip note", "at": dip.start_at.isoformat(), "note": "electricity came back on"}],
+    )
+    assert power_only is None
     wifi = flag_handling_overlap(
         dip,
         [{"kind": "Dip note", "at": dip.start_at.isoformat(), "note": "wifi dropped and the base station rebooted"}],

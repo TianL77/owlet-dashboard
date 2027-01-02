@@ -1193,6 +1193,7 @@ DATA_BODY = r"""
           sleeping,
           waking,
           overall: summarizeRows(rows),
+          reliableOxygenMin: summarizeMetric(rows.filter(row => !row.oxygen_suspect), 'oxygen_saturation').min,
           sleepingStats: summarizeRows(sleeping),
           wakingStats: summarizeRows(waking)
         };
@@ -1282,7 +1283,7 @@ DATA_BODY = r"""
           <td>${metricCell(period.overall, 'oxygen_saturation', 'avg')}</td>
           <td>${metricCell(period.sleepingStats, 'oxygen_saturation', 'avg')}</td>
           <td>${metricCell(period.wakingStats, 'oxygen_saturation', 'avg')}</td>
-          <td>${metricCell(period.overall, 'oxygen_saturation', 'min')}</td>
+          <td>${metricCell({oxygen_saturation: {min: period.reliableOxygenMin}}, 'oxygen_saturation', 'min')}${period.overall.oxygen_saturation.min != null && (period.reliableOxygenMin == null || period.overall.oxygen_saturation.min < period.reliableOxygenMin) ? ' <span class="small">(' + metricCell(period.overall, 'oxygen_saturation', 'min') + ' suspect)</span>' : ''}</td>
           <td>${metricCell(period.overall, 'oxygen_saturation', 'max')}</td>
           <td>${metricCell(period.overall, 'heart_rate', 'avg')}</td>
           <td>${metricCell(period.sleepingStats, 'heart_rate', 'avg')}</td>
@@ -2902,7 +2903,7 @@ DATA_BODY = r"""
     }
 
     function renderRollups() {
-      const rows = rollups.slice().reverse().map((row, index) => `<tr class="${index === 0 ? 'newest-rollup' : ''}"><td>${rollupLabel(row)}</td><td>${row.samples}/${row.total_samples ?? row.samples}</td><td>${fmt(row.avg_oxygen_saturation, '%')}</td><td>${fmt(row.min_oxygen_saturation, '%')}</td><td>${fmt(row.avg_heart_rate, ' bpm')}</td><td>${fmt(row.avg_skin_temperature, '°C')}</td><td>${hours(row.sleep_seconds)}</td><td>${hours(row.awake_seconds)}</td><td>${row.offline_samples || 0}</td></tr>`).join('');
+      const rows = rollups.slice().reverse().map((row, index) => `<tr class="${index === 0 ? 'newest-rollup' : ''}"><td>${rollupLabel(row)}</td><td>${row.samples}/${row.total_samples ?? row.samples}</td><td>${fmt(row.avg_oxygen_saturation, '%')}</td><td>${fmt(row.min_oxygen_saturation, '%')}${row.suspect_oxygen_saturation != null ? ' <span class="small">(' + fmt(row.suspect_oxygen_saturation, '%') + ' suspect)</span>' : ''}</td><td>${fmt(row.avg_heart_rate, ' bpm')}</td><td>${fmt(row.avg_skin_temperature, '°C')}</td><td>${hours(row.sleep_seconds)}</td><td>${hours(row.awake_seconds)}</td><td>${row.offline_samples || 0}</td></tr>`).join('');
       el('rollupTable').innerHTML = `<thead><tr><th>Window</th><th>Valid/total</th><th>Avg O₂</th><th>Min O₂</th><th>Avg HR</th><th>Avg skin temp</th><th>Sleep</th><th>Awake</th><th>Offline</th></tr></thead><tbody>${rows || '<tr><td colspan="9" class="empty">No readings yet.</td></tr>'}</tbody>`;
     }
 

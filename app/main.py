@@ -998,6 +998,21 @@ def create_app(
             }
         }
 
+    async def _marked_reading_responses(rows, ids, *, include_raw: bool = False):
+        from app.dashboard_suspect_oxygen import mark_readings
+
+        payloads = [_reading_response(row, include_raw=include_raw) for row in rows]
+        if rows:
+            stamps = [row.recorded_at for row in rows]
+            pad = timedelta(seconds=NOTE_MATCH_TOLERANCE_SECONDS)
+            events = await store.get_care_events(
+                hours=None, limit=10000, account_ids=ids,
+                start=min(stamps) - pad,
+                end=max(stamps) + pad + timedelta(microseconds=1),
+            )
+            mark_readings(rows, payloads, events)
+        return payloads
+
     @app.get("/api/readings")
     async def readings(
         hours: int | None = Query(default=None, ge=1, le=24 * 365),
@@ -1013,7 +1028,7 @@ def create_app(
             if include_raw
             else await store.get_analysis_readings(hours=hours, limit=limit, device_serial=device, account_ids=ids)
         )
-        return [_reading_response(row, include_raw=include_raw) for row in rows]
+        return await _marked_reading_responses(rows, ids, include_raw=include_raw)
 
     @app.get("/api/export/readings.csv")
     async def export_readings_csv(
@@ -1060,13 +1075,14 @@ def create_app(
         account: int | None = Query(default=None, ge=1),
     ):
         _require_share_token(token, settings)
+        ids = await _share_scope(account)
         rows = await store.get_analysis_readings(
             hours=hours,
             limit=limit,
             device_serial=device,
-            account_ids=await _share_scope(account),
+            account_ids=ids,
         )
-        return [_reading_response(row) for row in rows]
+        return await _marked_reading_responses(rows, ids)
 
     @app.get("/api/summary")
     async def summary(
@@ -1166,9 +1182,15 @@ def create_app(
             while len(rollup_cache) > 64:
                 rollup_cache.pop(next(iter(rollup_cache)))
         prefs = await _prefs_for(user, ids)
+        from app.dashboard_suspect_oxygen import annotate_rollups
+
         labeled = {
             "bucket": payload["bucket"],
-            "rollups": relabel_rollups(payload["rollups"], display_timezone(prefs)),
+            "rollups": await annotate_rollups(
+                store,
+                relabel_rollups(payload["rollups"], display_timezone(prefs)),
+                bucket, ids, device,
+            ),
         }
         return JSONResponse(labeled, headers={"Cache-Control": "private, max-age=30"})
 
@@ -1188,11 +1210,17 @@ def create_app(
         )
         rows = await store.exclude_challenge_readings(rows, account_ids=ids)
         prefs = await _prefs_for_ids(ids)
+        from app.dashboard_suspect_oxygen import annotate_rollups
+
         return {
             "bucket": bucket,
-            "rollups": relabel_rollups(
-                build_rollups(rows, bucket=bucket, o2_warn=o2_warn, o2_critical=o2_critical),
-                display_timezone(prefs),
+            "rollups": await annotate_rollups(
+                store,
+                relabel_rollups(
+                    build_rollups(rows, bucket=bucket, o2_warn=o2_warn, o2_critical=o2_critical),
+                    display_timezone(prefs),
+                ),
+                bucket, ids, device,
             ),
         }
 
@@ -1476,6 +1504,15 @@ def create_app(
             end=window_end + note_pad,
         )
         annotated, unmatched = attach_notes_to_dip_dicts(dip_payloads, care_events)
+        from app.dashboard_suspect_oxygen import note_windows
+
+        suspect_windows = note_windows(care_events)
+        for dip, item in zip(dips, annotated, strict=True):
+            moment = dip.lowest_oxygen_at
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=timezone.utc)
+            if any(start <= moment <= end for start, end in suspect_windows):
+                item["oxygen_suspect"] = True
         return {
             "o2_warn": o2_warn,
             "o2_critical": o2_critical,

@@ -603,11 +603,16 @@ def _glance_metrics(
         },
         {
             "label": LABEL_LOWEST_O2,
-            "value": format_lowest_o2_value(
-                None if lowest is None else float(lowest),
-                lowest_at,
-                tz,
-                list(metrics_payload.get("lowest_oxygen_reasons") or []),
+            "value": (
+                format_lowest_o2_value(float(excluding_lowest), excluding_at, tz)
+                if metrics_payload.get("lowest_excluding_suspect_differs")
+                and excluding_lowest is not None
+                else format_lowest_o2_value(
+                    None if lowest is None else float(lowest),
+                    lowest_at,
+                    tz,
+                    list(metrics_payload.get("lowest_oxygen_reasons") or []),
+                )
             ),
         },
         {
@@ -693,11 +698,12 @@ def _glance_metrics(
         metrics.insert(
             2,
             {
-                "label": LABEL_LOWEST_O2_EXCLUDING_SUSPECT,
+                "label": "Suspect recorded reading (excluded)",
                 "value": format_lowest_o2_value(
-                    None if excluding_lowest is None else float(excluding_lowest),
-                    excluding_at,
+                    None if lowest is None else float(lowest),
+                    lowest_at,
                     tz,
+                    list(metrics_payload.get("lowest_oxygen_reasons") or []),
                 ),
             },
         )
