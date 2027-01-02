@@ -34,6 +34,7 @@ SOCK_RECONNECT_SUSPECT_SECONDS = 60
 HANDLING_READING_PAD_SECONDS = NOTE_MATCH_TOLERANCE_SECONDS
 LOWEST_REASON_RECONNECT = "just after the sock reconnected"
 LOWEST_REASON_HANDLING = "while being handled"
+LOWEST_REASON_DISTORTED = "note says the reading may be distorted"
 LOWEST_REASON_SUSPECT_STRETCH = "inside a suspect stretch"
 WEEKLY_COVERAGE_PERCENT_DECIMALS = 0
 WEEKLY_COVERAGE_AVERAGED_HOURS_DECIMALS = 0
@@ -134,7 +135,21 @@ def lowest_reading_reasons(
     if any(start <= stamp <= end for start, end in reconnect_suspect_windows(readings)):
         reasons.append(LOWEST_REASON_RECONNECT)
     if any(start <= stamp <= end for start, end in handling_suspect_windows(care_events)):
-        reasons.append(LOWEST_REASON_HANDLING)
+        from app.oxygen_dip_flags import _handling_events, note_indicates_distorted_reading
+
+        distorted = False
+        for event in _handling_events(care_events or []):
+            if not note_indicates_distorted_reading(str(event.get("note") or "")):
+                continue
+            moment = parse_note_time(event.get("at"))
+            if moment is None:
+                continue
+            note_stamp = _as_utc(moment)
+            pad = timedelta(seconds=HANDLING_READING_PAD_SECONDS)
+            if note_stamp - pad <= stamp <= note_stamp + pad:
+                distorted = True
+                break
+        reasons.append(LOWEST_REASON_DISTORTED if distorted else LOWEST_REASON_HANDLING)
     if any(start <= stamp <= end for start, end in (suspect_windows or [])):
         reasons.append(LOWEST_REASON_SUSPECT_STRETCH)
     return reasons

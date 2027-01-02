@@ -347,15 +347,20 @@ RHYTHMS_SCRIPTS = """<script>
     }
     function dipTitle(day, col, row) {
       const when = `${day.date.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${fmtClock(col * BUCKET_MIN)}`;
-      if (!row || row.min_oxygen_saturation == null) return `${when} — no signal`;
-      return `${when} — low ${Math.round(row.min_oxygen_saturation)}%`;
+      if (!row || row.min_oxygen_saturation == null) {
+        return row && row.suspect_oxygen_saturation != null
+          ? `${when} — ${Math.round(row.suspect_oxygen_saturation)}% suspect (excluded)`
+          : `${when} — no signal`;
+      }
+      return `${when} — low ${Math.round(row.min_oxygen_saturation)}%`
+        + (row.suspect_oxygen_saturation != null ? '; ' + Math.round(row.suspect_oxygen_saturation) + '% suspect (excluded)' : '');
     }
     function renderDipMap(days, ivs) {
       const any = days.some(day => day.cells.some(row => row && row.min_oxygen_saturation != null));
       if (!any) return '';
       return section('Where the dips live',
         `<div class="acto-card card">${actogramTable(days, ivs, dipColor, dipTitle,
-          (day, col, row) => row && row.min_oxygen_saturation != null ? `Low ${Math.round(row.min_oxygen_saturation)}%` : `This ${bucketName()}`)}
+          (day, col, row) => row && row.min_oxygen_saturation != null ? (`Low ${Math.round(row.min_oxygen_saturation)}%` + (row.suspect_oxygen_saturation != null ? ' (' + Math.round(row.suspect_oxygen_saturation) + '% suspect)' : '')) : `This ${bucketName()}`)}
         <div class="acto-legend">
           <span><i style="background:color-mix(in srgb, var(--good) 10%, var(--surface))"></i>Fine (≥${O2.warn + SOFT_BAND}%)</span>
           <span><i style="background:color-mix(in srgb, var(--warn) 28%, var(--surface))"></i>Soft (${O2.warn}–${O2.warn + SOFT_BAND}%)</span>
@@ -516,15 +521,17 @@ RHYTHMS_SCRIPTS = """<script>
       const nights = new Map();
       let lastKey = null, lastLow = false;
       for (const row of r5) {
-        if (row.min_oxygen_saturation == null) { lastLow = false; continue; }
+        if (row.min_oxygen_saturation == null && row.suspect_oxygen_saturation == null) { lastLow = false; continue; }
         const t = Date.parse(row.bucket_start);
         const nightDate = nightOf(t);
         if (!nightDate) { lastLow = false; continue; }
         const key = `${nightDate.getFullYear()}-${nightDate.getMonth()}-${nightDate.getDate()}`;
         const rec = nights.get(key) || { date: nightDate, dips: 0, floor: 100, buckets: 0 };
         rec.buckets += 1;
-        rec.floor = Math.min(rec.floor, row.min_oxygen_saturation);
-        const low = row.min_oxygen_saturation < O2.warn;
+        if (row.min_oxygen_saturation != null) rec.floor = Math.min(rec.floor, row.min_oxygen_saturation);
+        if (row.suspect_oxygen_saturation != null) rec.suspect = rec.suspect == null ? row.suspect_oxygen_saturation : Math.min(rec.suspect, row.suspect_oxygen_saturation);
+        const recorded = row.suspect_oxygen_saturation != null ? row.suspect_oxygen_saturation : row.min_oxygen_saturation;
+        const low = recorded < O2.warn;
         if (low && !(lastLow && lastKey === key)) rec.dips += 1;
         lastLow = low; lastKey = key;
         nights.set(key, rec);
@@ -540,7 +547,7 @@ RHYTHMS_SCRIPTS = """<script>
         <b>${n.dips}</b>
         <i style="height:${Math.max(5, (n.dips / maxDips) * 64).toFixed(0)}px; background: color-mix(in srgb, ${tint} 26%, var(--surface)); border-color: color-mix(in srgb, ${tint} 55%, transparent)"></i>
         <span>${n.date.toLocaleDateString([], { weekday: 'short' })} ${n.date.getDate()}</span>
-        <em class="dip-floor ${floorClass}">low ${Math.round(n.floor)}%</em></div>`;
+        <em class="dip-floor ${floorClass}">low ${Math.round(n.floor)}%${n.suspect != null && n.suspect < n.floor ? ' (' + Math.round(n.suspect) + '% suspect)' : ''}</em></div>`;
       }).join('');
       const week = list.slice(-7), prior = list.slice(0, -7);
       const now = avg(week.map(n => n.dips)), before = avg(prior.map(n => n.dips));
@@ -656,9 +663,11 @@ RHYTHMS_SCRIPTS = """<script>
         rec.o2.push(row.avg_oxygen_saturation);
         rec.lowSeconds += row.low_oxygen_seconds || 0;
         rec.spanSeconds += 300;
-        if (row.min_oxygen_saturation != null) {
-          rec.floor = rec.floor == null ? row.min_oxygen_saturation : Math.min(rec.floor, row.min_oxygen_saturation);
-          const low = row.min_oxygen_saturation < O2.warn;
+        if (row.min_oxygen_saturation != null || row.suspect_oxygen_saturation != null) {
+          if (row.min_oxygen_saturation != null) rec.floor = rec.floor == null ? row.min_oxygen_saturation : Math.min(rec.floor, row.min_oxygen_saturation);
+          if (row.suspect_oxygen_saturation != null) rec.suspect = rec.suspect == null ? row.suspect_oxygen_saturation : Math.min(rec.suspect, row.suspect_oxygen_saturation);
+          const recorded = row.suspect_oxygen_saturation != null ? row.suspect_oxygen_saturation : row.min_oxygen_saturation;
+          const low = recorded < O2.warn;
           if (low && !(lastLow && lastGroup === g)) rec.dips += 1;
           lastLow = low; lastGroup = g;
         }
@@ -670,7 +679,7 @@ RHYTHMS_SCRIPTS = """<script>
           <div class="report-row"><span>Median SpO₂</span><b>${median(rec.o2).toFixed(1)}%</b></div>
           <div class="report-row"><span>Dips &lt;${O2.warn}% per hour</span><b>${(rec.dips / hours).toFixed(2)}</b></div>
           <div class="report-row"><span>Time under ${O2.warn}%</span><b>${((rec.lowSeconds / rec.spanSeconds) * 100).toFixed(1)}%</b></div>
-          <div class="report-row"><span>Floor</span><b class="${rec.floor < O2.critical ? 'floor-bad' : rec.floor < O2.warn ? 'floor-warn' : ''}">${Math.round(rec.floor)}%</b></div>
+          <div class="report-row"><span>Floor</span><b class="${rec.floor != null && rec.floor < O2.critical ? 'floor-bad' : rec.floor != null && rec.floor < O2.warn ? 'floor-warn' : ''}">${rec.floor == null ? '—' : Math.round(rec.floor) + '%'}${rec.suspect != null && (rec.floor == null || rec.suspect < rec.floor) ? ' (' + Math.round(rec.suspect) + '% suspect)' : ''}</b></div>
         </div>`;
       };
       return section('On oxygen vs off',

@@ -494,16 +494,33 @@ def _weekly_findings(
             f"The highest time below {o2_warn}% per monitored hour was on {worst['date']} "
             f"({float(worst.get('seconds_below_warn_per_hour') or 0):.1f} s/h)."
         )
-        lowest_day = min(
+        recorded_lowest_day = min(
             (day for day in live_days if day.get("lowest_oxygen") is not None),
             key=lambda day: float(day["lowest_oxygen"]),
             default=None,
         )
+
+        def reliable_value(day: dict[str, Any]) -> float:
+            if day.get("lowest_excluding_suspect_differs") and day.get("lowest_oxygen_excluding_suspect") is not None:
+                return float(day["lowest_oxygen_excluding_suspect"])
+            return float(day["lowest_oxygen"])
+
+        lowest_day = min(
+            (day for day in live_days if day.get("lowest_oxygen") is not None),
+            key=reliable_value,
+            default=None,
+        )
         if lowest_day is not None:
-            lines.append(
-                f"The lowest live O2 of the week was {lowest_day['lowest_label']} "
-                f"on {lowest_day['date']}."
-            )
+            label = lowest_day["lowest_label"]
+            if lowest_day.get("lowest_excluding_suspect_differs"):
+                label = lowest_day["lowest_excluding_label"]
+            text = f"The lowest live O2 of the week was {label} on {lowest_day['date']}"
+            if recorded_lowest_day is not None and recorded_lowest_day.get("lowest_excluding_suspect_differs"):
+                text += (
+                    f". Suspect recorded reading {recorded_lowest_day['lowest_label']} "
+                    f"on {recorded_lowest_day['date']} was excluded"
+                )
+            lines.append(text + ".")
         critical_total = sum(int(day.get("seconds_below_critical") or 0) for day in live_days)
         lines.append(
             f"Live days recorded {critical_total} seconds below {o2_critical}%."

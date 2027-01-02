@@ -79,6 +79,15 @@ HANDLING_NOTE_KEYWORDS = (
     "moved her",
     "moved the baby",
 )
+# Notes that say the sock reading itself is distorted or unreliable.
+DISTORTION_NOTE_KEYWORDS = (
+    "distort",
+    "inaccurate",
+    "unreliable",
+    "false reading",
+    "not accurate",
+    "not be accurate",
+)
 FEED_CONTEXT_NOTE_KEYWORDS = (
     "feed",
     "feeding",
@@ -102,6 +111,7 @@ SUSPECT_REASON_POST_GAP = "started shortly after charging, offline, or missing v
 SUSPECT_REASON_FLAT_MOTION = "long flat low oxygen with heavy movement"
 SUSPECT_REASON_HR_JUMP = "heart rate jumped by an implausible amount"
 SUSPECT_REASON_HANDLING = "parent note indicates handling"
+SUSPECT_REASON_DISTORTED = "parent note says the reading may be distorted"
 
 SUSPECT_TAG_PREFIX = "Suspect: "
 PDF_SUSPECT_KEPT_NOTE = (
@@ -314,6 +324,13 @@ def note_indicates_feed_context(text: str) -> bool:
     return any(keyword in lowered for keyword in FEED_CONTEXT_NOTE_KEYWORDS)
 
 
+def note_indicates_distorted_reading(text: str) -> bool:
+    lowered = str(text or "").strip().lower()
+    if not lowered:
+        return False
+    return any(keyword in lowered for keyword in DISTORTION_NOTE_KEYWORDS)
+
+
 def note_indicates_handling(text: str) -> bool:
     lowered = str(text or "").strip().lower()
     if not lowered:
@@ -339,11 +356,16 @@ def _handling_events(care_events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for event in care_events:
         kind = str(event.get("kind") or "")
         if kind == CARE_EVENT_FEED_KIND:
+            if note_indicates_distorted_reading(str(event.get("note") or "")):
+                handling.append(event)
             continue
         text = _event_text(event)
-        if note_indicates_handling(text):
+        note = str(event.get("note") or "")
+        if note_indicates_handling(text) or note_indicates_distorted_reading(note):
             handling.append(event)
-        elif kind == CARE_EVENT_DIP_NOTE_KIND and note_indicates_handling(str(event.get("note") or "")):
+        elif kind == CARE_EVENT_DIP_NOTE_KIND and (
+            note_indicates_handling(note) or note_indicates_distorted_reading(note)
+        ):
             handling.append(event)
     return handling
 
@@ -355,9 +377,15 @@ def flag_handling_overlap(
     matched_notes: list[dict[str, Any]] | None = None,
 ) -> SuspectFlag | None:
     """Flag a stretch that overlaps a parent note or feed indicating handling."""
+    def handling_flag(text: str) -> SuspectFlag:
+        if not note_indicates_handling(text) and note_indicates_distorted_reading(text):
+            return SuspectFlag(SUSPECT_RULE_HANDLING, SUSPECT_REASON_DISTORTED)
+        return SuspectFlag(SUSPECT_RULE_HANDLING, SUSPECT_REASON_HANDLING)
+
     for note in matched_notes or []:
-        if note_indicates_handling(str(note.get("note") or "")):
-            return SuspectFlag(SUSPECT_RULE_HANDLING, SUSPECT_REASON_HANDLING)
+        note_text = str(note.get("note") or "")
+        if note_indicates_handling(note_text) or note_indicates_distorted_reading(note_text):
+            return handling_flag(note_text)
     start = _as_utc(dip.start_at)
     end = _as_utc(dip_close_at(dip))
     pad = timedelta(seconds=NOTE_MATCH_TOLERANCE_SECONDS)
@@ -366,7 +394,13 @@ def flag_handling_overlap(
         if moment is None:
             continue
         if start - pad <= moment <= end + pad:
-            return SuspectFlag(SUSPECT_RULE_HANDLING, SUSPECT_REASON_HANDLING)
+            return handling_flag(str(event.get("note") or "")) if str(event.get("kind") or "") == CARE_EVENT_FEED_KIND else (
+                SuspectFlag(SUSPECT_RULE_HANDLING, SUSPECT_REASON_HANDLING)
+                if note_indicates_handling(_event_text(event))
+                else handling_flag(str(event.get("note") or ""))
+            )
+        if str(event.get("kind") or "") == CARE_EVENT_FEED_KIND:
+            continue
         window = resolve_feed_window(event)
         if window is None:
             continue

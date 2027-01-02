@@ -506,7 +506,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       points.hr = valid.filter(r => r.heart_rate > 0)
         .map(r => ({ x: Date.parse(r.recorded_at), y: r.heart_rate }));
       points.o2 = valid.filter(r => o2Of(r) > 0)
-        .map(r => ({ x: Date.parse(r.recorded_at), y: o2Of(r) }));
+        .map(r => ({ x: Date.parse(r.recorded_at), y: o2Of(r), suspect: !!r.oxygen_suspect }));
       points.temp = valid.filter(r => r.skin_temperature > 0)
         .map(r => ({ x: Date.parse(r.recorded_at), y: r.skin_temperature }));
       points.move = valid.map(r => ({ x: Date.parse(r.recorded_at), y: moveOf(r) }));
@@ -1910,18 +1910,29 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       rollups.forEach(row => {
         const t = new Date(row.bucket_start);
         if (t < today.start) return;
-        const low = row.min_oxygen_saturation != null && row.min_oxygen_saturation < O2.warn;
+        const recorded = row.suspect_oxygen_saturation != null ? row.suspect_oxygen_saturation : row.min_oxygen_saturation;
+        const low = recorded != null && recorded < O2.warn;
         if (low) {
           const lowSec = row.low_oxygen_seconds != null ? row.low_oxygen_seconds : 300;
-          if (!current) current = { start: t, end: t, min: row.min_oxygen_saturation, minAt: t, lowSec: 0 };
-          else {
-            current.end = t;
-            if (row.min_oxygen_saturation < current.min) { current.min = row.min_oxygen_saturation; current.minAt = t; }
+          if (!current) {
+            current = { start: t, end: t, min: recorded, minAt: t, lowSec: 0,
+                        clean: row.min_oxygen_saturation, changed: row.suspect_oxygen_saturation != null };
+          } else {
+            if (recorded < current.min) { current.min = recorded; current.minAt = t; }
+            if (row.min_oxygen_saturation != null && (current.clean == null || row.min_oxygen_saturation < current.clean)) current.clean = row.min_oxygen_saturation;
+            if (row.suspect_oxygen_saturation != null) current.changed = true;
           }
           current.lowSec += lowSec;
+          current.end = t;
         } else if (current) { dips.push(current); current = null; }
       });
       if (current) dips.push(current);
+      dips.forEach(d => {
+        if (d.changed && (d.clean == null || d.clean > d.min)) {
+          d.suspect = d.min;
+          d.min = d.clean == null ? null : d.clean;
+        }
+      });
       const underText = d => d.lowSec < 50
         ? `~${Math.max(5, Math.round(d.lowSec / 5) * 5)}s under`
         : `${fmtDur(d.lowSec)} under`;
@@ -1938,13 +1949,13 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         const notes = assigned.attached[index] || [];
         const prefix = 'today-dip-' + index;
         const inspect = window.owletShareHref
-          ? window.owletShareHref('/data?focus=' + encodeURIComponent(new Date(d.minAt.getTime() + 150000).toISOString()) + '&span=45&label=' + encodeURIComponent('Dip to ' + Math.round(d.min) + '%'))
-          : '/data?focus=' + encodeURIComponent(new Date(d.minAt.getTime() + 150000).toISOString()) + '&span=45&label=' + encodeURIComponent('Dip to ' + Math.round(d.min) + '%');
+          ? window.owletShareHref('/data?focus=' + encodeURIComponent(new Date(d.minAt.getTime() + 150000).toISOString()) + '&span=45&label=' + encodeURIComponent((d.suspect != null ? 'Dip to ' + Math.round(d.suspect) + '% (suspect)' : 'Dip to ' + Math.round(d.min) + '%')))
+          : '/data?focus=' + encodeURIComponent(new Date(d.minAt.getTime() + 150000).toISOString()) + '&span=45&label=' + encodeURIComponent((d.suspect != null ? 'Dip to ' + Math.round(d.suspect) + '% (suspect)' : 'Dip to ' + Math.round(d.min) + '%'));
         return `<div class="dip-note-row">
           <div class="row">
             <span>${fmtClock(d.start)}</span>
             <span class="mut">${underText(d)}</span>
-            <b style="color:${d.min < O2.critical ? 'var(--bad)' : 'var(--warn)'}">low ${Math.round(d.min)}%</b>
+            <b style="color:${d.min != null && d.min < O2.critical ? 'var(--bad)' : 'var(--warn)'}">low ${d.min == null ? '—' : Math.round(d.min) + '%'}${d.suspect != null ? ' (' + Math.round(d.suspect) + '% suspect)' : ''}</b>
             <a href="${inspect}">inspect →</a>
           </div>
           ${notesApi ? notesApi.listHtml(notes, prefix) : ''}
@@ -2238,13 +2249,16 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
       let stats = '';
       if (inWin.length) {
         const values = inWin.map(p => p.y);
-        const minV = Math.min(...values), maxV = Math.max(...values);
+        const reliable = msState.key === 'o2' ? inWin.filter(p => !p.suspect).map(p => p.y) : values;
+        const minV = reliable.length ? Math.min(...reliable) : null, maxV = Math.max(...values);
+        const rawMin = Math.min(...values);
+        const suspectMin = msState.key === 'o2' && (minV == null || rawMin < minV) ? rawMin : null;
         const avg = values.reduce((a, b) => a + b, 0) / values.length;
         const fourth = msState.key === 'o2'
           ? `<div><b>${Math.round((values.filter(v => v < 90).length / values.length) * 100)}%</b><span>time &lt;90</span></div>`
           : `<div><b>${values.length}</b><span>samples</span></div>`;
         stats = `<div class="ms-stats">
-          <div><b>${metric.fmt(minV)}</b><span>min</span></div>
+          <div><b>${minV == null ? '—' : metric.fmt(minV)}</b><span>min${suspectMin != null ? ' (' + metric.fmt(suspectMin) + '% suspect)' : ''}</span></div>
           <div><b>${metric.fmt(avg)}</b><span>avg</span></div>
           <div><b>${metric.fmt(maxV)}</b><span>max</span></div>
           ${fourth}</div>`;
@@ -2257,8 +2271,12 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
         let run = null;
         for (const p of inWin) {
           if (p.y < 90) {
-            if (!run) run = { start: p.x, end: p.x, min: p.y, count: 1 };
-            else { run.end = p.x; run.min = Math.min(run.min, p.y); run.count += 1; }
+            if (!run) run = { start: p.x, end: p.x, min: p.suspect ? null : p.y, suspectMin: p.suspect ? p.y : null, count: 1 };
+            else {
+              run.end = p.x; run.count += 1;
+              if (p.suspect) run.suspectMin = run.suspectMin == null ? p.y : Math.min(run.suspectMin, p.y);
+              else run.min = run.min == null ? p.y : Math.min(run.min, p.y);
+            }
           } else if (run) { if (run.count >= 2) dipRuns.push(run); run = null; }
         }
         if (run && run.count >= 2) dipRuns.push(run);
@@ -2266,7 +2284,7 @@ NOW_SCRIPTS = """<script src="/insights.js"></script>
           dips = '<div class="ms-dips">' + dipRuns.slice(-6).reverse().map(d =>
             `<button type="button" data-dip="${d.start}">
               <span>${fmtClock(new Date(d.start))} · ${fmtDur(Math.max(60, (d.end - d.start) / 1000))}</span>
-              <b class="${d.min < O2.critical ? 'deep' : ''}">low ${Math.round(d.min)}%</b>
+              <b class="${d.min != null && d.min < O2.critical ? 'deep' : ''}">low ${d.min == null ? '—' : Math.round(d.min) + '%'}${d.suspectMin != null && (d.min == null || d.suspectMin < d.min) ? ' (' + Math.round(d.suspectMin) + '% suspect)' : ''}</b>
             </button>`).join('') + '</div>';
         }
       }

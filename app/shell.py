@@ -2133,7 +2133,7 @@ SHELL_JS = """<script>
       return '<article class="focus-dip card" data-note-prefix="' + escapeHtml(prefix) + '">'
         + '<header><b>' + focusClockSeconds(dip.start_at) + '</b>'
         + '<span>recovered ' + escapeHtml(recovery) + '</span>'
-        + '<span class="depth">' + Number(dip.lowest_oxygen).toFixed(1) + '%</span></header>'
+        + '<span class="depth">' + Number(dip.lowest_oxygen).toFixed(1) + '%' + (dip.oxygen_suspect ? ' suspect' : '') + '</span></header>'
         + '<p>' + (dip.member_stretch_length_label || dip.stretch_length_label || (dip.duration_seconds + 's under ' + warn + '%'))
         + (dip.is_cluster ? ' · part of ' + dip.stretch_length_label : '')
         + ' · HR ' + hr

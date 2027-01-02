@@ -1992,14 +1992,24 @@ def _draw_sleep_state_breakdown(pdf: _DipReportPDF, report: dict[str, Any]) -> N
     )
     sleep_widths = (28, 28, 40, 24, 28, 38)
     sleep_rows = []
+    clean_sleep = {
+        row.get("sleep_state"): row
+        for row in summary.get("sleep_states_excluding_suspect") or []
+    }
     for row in summary.get("sleep_states") or []:
+        sleep_low = _fmt_optional_o2(row.get("lowest_oxygen"))
+        clean_row = clean_sleep.get(row.get("sleep_state"))
+        if clean_row is not None and row.get("lowest_oxygen") is not None:
+            clean_low = clean_row.get("lowest_oxygen")
+            if clean_low is None or float(clean_low) > float(row["lowest_oxygen"]):
+                sleep_low = f"{_fmt_optional_o2(clean_low)} ({sleep_low} suspect)"
         sleep_rows.append((
             str(row.get("label") or "Unknown"),
             f"{float(row.get('monitored_minutes') or 0):.1f}",
             f"{float(row.get('seconds_below_warn_per_monitored_hour') or 0):.1f}",
             str(int(row.get("stretch_count") or 0)),
             _fmt_seconds(row.get("longest_stretch_seconds")),
-            _fmt_optional_o2(row.get("lowest_oxygen")),
+            sleep_low,
         ))
     _draw_wrapped_table(pdf, sleep_headers, sleep_rows, sleep_widths)
     excluding_sleep = summary.get("sleep_states_excluding_suspect") or []
@@ -2367,16 +2377,14 @@ def render_oxygen_dip_pdf(
         list(report.get("lowest_oxygen_reasons") or []),
     )
     if report.get("lowest_excluding_suspect_differs"):
-        lowest_text += (
-            "; Lowest O2 excluding suspect readings "
-            + format_lowest_o2_value(
-                None
-                if report.get("lowest_oxygen_excluding_suspect") is None
-                else float(report["lowest_oxygen_excluding_suspect"]),
-                parse_metric_time(report.get("lowest_oxygen_at_excluding_suspect")),
-                tz,
-            )
+        reliable_text = format_lowest_o2_value(
+            None
+            if report.get("lowest_oxygen_excluding_suspect") is None
+            else float(report["lowest_oxygen_excluding_suspect"]),
+            parse_metric_time(report.get("lowest_oxygen_at_excluding_suspect")),
+            tz,
         )
+        lowest_text = f"{reliable_text}; suspect recorded reading {lowest_text}"
     filtered_count = int(
         report["filtered_dip_count"]
         if report.get("filtered_dip_count") is not None
